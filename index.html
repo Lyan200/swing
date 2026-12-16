@@ -15,13 +15,23 @@
 <canvas id="c"></canvas>
 <script>
 /* =========================================================================
-   荡 · 屋顶与森林   v0.3
+   荡 · 屋顶与森林   v0.4
    v0.2 基础：单指跑酷，按住＝加力摆动，松手＝沿切线甩出，磁吸抓下一个锚点。
    v0.3 新增：
      1) 空中按住＝俯冲（收腿下压，重力 ×2.2、不吃横向阻力）→ 飞过头之后
         可以主动压下来，把「擦着上方过去」这种必死变成可救。
      2) 俯冲抓：俯冲中抓到锚点额外加分 + 金色爆点 + 屏闪。
-     3) 坠落爽感：镜头跟人下坠、震屏、面板延迟淡入，并显示「最近差多少 px」。
+     3) 坠落爽感：镜头跟人下坠、震屏、面板延迟淡入。
+   v0.4 修改（按测试报告）：
+     1) 所有次要文字放大到手机上可读（世界 42px，320 宽 = 12.4 CSS px）。
+     2) 右上角常驻「?」，点开即暂停并讲清两个动作，可继续 / 回标题；
+        切后台自动暂停。
+     3) 横屏显示「请把手机竖过来」并暂停。
+     4) DPR 上限 2.5 → 3。
+     5) 静音键改为实底手绘图标（世界 r46，热区 r76）。
+     6) 死亡面板：破纪录只显示「新纪录」，复盘文案换成玩家语言（不再报 px），
+        没俯冲过就提示俯冲操作。
+     7) 首屏补一句「荡到最快时松手，甩得最远」，说明松手时机才是决定距离的关键。
    全部画面由 Canvas 2D 代码绘制，不用任何外部图片 / 字体 / 音频文件。
    ========================================================================= */
 (function () {
@@ -32,8 +42,9 @@ var VW = 1080;
 var cv = document.getElementById('c');
 var ctx = cv.getContext('2d', { alpha: false });
 
-var DPR = Math.min(2.5, window.devicePixelRatio || 1);
+var DPR = 1;
 var cssW = 0, cssH = 0, scaleK = 1, viewH = 1920;
+var LAND = false;              // 手机横屏：暂停并提示竖屏（桌面窗口不拦）
 
 /* 安全区探针（刘海 / 底部小横条） */
 var safeTopL = 0, safeBotL = 0;
@@ -42,6 +53,7 @@ safeProbe.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;padding-
 document.body.appendChild(safeProbe);
 
 function resize() {
+  DPR = Math.min(3, window.devicePixelRatio || 1);   // iPhone DPR3 不再被压成 2.5
   cssW = Math.max(320, window.innerWidth);
   cssH = Math.max(420, window.innerHeight);
   cv.width = Math.round(cssW * DPR);
@@ -50,6 +62,8 @@ function resize() {
   cv.style.height = cssH + 'px';
   scaleK = cv.width / VW;
   viewH = cv.height / scaleK;
+  // 手机横屏（矮于 520）给竖屏提示；桌面窗口不拦
+  LAND = cssW > cssH && cssH < 520;
   var k = VW / cssW;
   var sc = window.getComputedStyle(safeProbe);
   safeTopL = (parseFloat(sc.paddingTop) || 0) * k;
@@ -252,10 +266,11 @@ var PAL = [
 ];
 
 var A = [];                    // 锚点序列
-var S = { state: 'title', time: 0, dist: 0, score: 0, best: 0, combo: 0, maxCombo: 0, grabs: 0, cur: 0, deadAt: 0, hint: 0, perfect: 0, dives: 0, nearGap: 1e9 };
+var S = { state: 'title', time: 0, dist: 0, score: 0, best: 0, combo: 0, maxCombo: 0, grabs: 0, cur: 0, deadAt: 0, hint: 0, perfect: 0, dives: 0, nearGap: 1e9, prevBest: 0 };
 var P = { x: 0, y: 253, vx: 0, vy: 0, a: null, ropeLen: 290, holding: false, ang: 0, holdT: 0, dive: false, diveT: 0, airT: 0 };
 var camX = 0, camY = 0, camTY = 0;
 var shake = 0, flash = 0;
+var helpOpen = false, helpReturn = 'play';
 var lastTheme = -1;
 var parts = [];
 var boards = [];               // 人甩出去后留在锚点上荡空的坐板
@@ -389,9 +404,9 @@ function reset(seed) {
   A = []; BOUNDS = [{ x: -1e9, th: themeOfAnchor(0) }];
   A.push({ i: 0, x: 0, y: 0, mv: false, amp: 0, w: 0, ph: 0, pop: 0, vis: 9, bx: 0 });
   for (var i = 1; i < 40; i++) A.push(genAnchor(i));
-  S.state = 'play'; S.time = 0; S.dist = 0; S.score = 0;
+  S.state = 'play'; S.time = 0; S.dist = 0; S.score = 0; helpOpen = false;
   S.combo = 0; S.maxCombo = 0; S.grabs = 0; S.cur = 0; S.hint = 0; S.deadAt = 0; S.perfect = 0;
-  S.dives = 0; S.nearGap = 1e9;
+  S.dives = 0; S.nearGap = 1e9; S.prevBest = S.best;
   P.x = 0; P.y = 290; P.vx = 320; P.vy = 0; P.a = A[0]; P.ropeLen = 290;
   P.holding = false; P.ang = 0; P.holdT = 0;
   P.dive = false; P.diveT = 0; P.airT = 0;
@@ -469,6 +484,7 @@ function die() {
   if (S.state !== 'play') return;
   S.state = 'dead';
   S.deadAt = S.time;
+  helpOpen = false;
   P.a = null;
   P.holding = false;
   P.dive = false;
@@ -1230,6 +1246,83 @@ function drawParticles() {
 /* HUD */
 function fontSpec(px, weight) { return (weight || 600) + ' ' + px + 'px -apple-system,"PingFang SC","Noto Sans CJK SC","Microsoft YaHei",sans-serif'; }
 
+/* 画布坐标＝世界坐标（1080 宽）。字号换算：CSS px = 世界 px × cssW / 1080。
+   320 宽时 42 世界 px = 12.4 CSS px，390 宽时 15.2。次要文字一律 ≥42。 */
+
+function rr(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function muteBtn() { return { x: VW - 42 - 46, y: viewH - safeBotL - 92, r: 46, hit: 76 }; }
+function helpBtn() { return { x: VW - 42 - 46, y: safeTopL + 22 + 46, r: 46, hit: 76 }; }
+function uiScale() { return clamp(viewH / 1917, 0.55, 1.15); }   // 320 宽 = 1，桌面矮窗自动缩
+function menuBtns(f) {
+  var u = uiScale();
+  var cy = viewH * (f || 0.52);
+  var h = Math.round(152 * u);
+  return {
+    resume: { x: VW / 2, y: cy, w: 470, h: h },
+    home: { x: VW / 2, y: cy + Math.round(198 * u), w: 470, h: h }
+  };
+}
+function hitC(e, b) {
+  if (!e || e.clientX === undefined) return false;
+  var k = cssW / VW, x = b.x * k, y = b.y * k, r = b.hit * k;
+  return (e.clientX - x) * (e.clientX - x) + (e.clientY - y) * (e.clientY - y) < r * r;
+}
+function hitRect(e, cx, cy, w, h) {
+  if (!e || e.clientX === undefined) return false;
+  var k = cssW / VW, x = e.clientX / k, y = e.clientY / k;
+  return Math.abs(x - cx) <= w / 2 && Math.abs(y - cy) <= h / 2;
+}
+
+function drawBtn(b, kind) {
+  ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, 6.283);
+  ctx.fillStyle = 'rgba(8,12,22,0.74)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,240,220,0.62)';
+  ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, 6.283); ctx.stroke();
+
+  if (kind === 'pause') {
+    ctx.fillStyle = 'rgba(255,247,235,0.96)';
+    rr(b.x - 15, b.y - 20, 10, 40, 5);
+    rr(b.x + 5, b.y - 20, 10, 40, 5);
+  } else if (kind === 'help') {
+    ctx.fillStyle = 'rgba(255,247,235,0.96)';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = fontSpec(50, 800);
+    ctx.fillText('?', b.x, b.y + 3);
+    ctx.textBaseline = 'alphabetic';
+  } else {
+    ctx.save();
+    ctx.translate(b.x, b.y);
+    ctx.fillStyle = 'rgba(255,247,235,0.96)';
+    ctx.beginPath();
+    ctx.moveTo(-17, -7); ctx.lineTo(-7, -7); ctx.lineTo(4, -17); ctx.lineTo(4, 17);
+    ctx.lineTo(-7, 7); ctx.lineTo(-17, 7);
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,247,235,0.96)';
+    ctx.lineWidth = 4; ctx.lineCap = 'round';
+    if (!Sfx.isMuted()) {
+      ctx.beginPath(); ctx.arc(6, 0, 10, -0.9, 0.9); ctx.stroke();
+      ctx.beginPath(); ctx.arc(6, 0, 18, -0.82, 0.82); ctx.stroke();
+    } else {
+      ctx.beginPath(); ctx.moveTo(-15, 17); ctx.lineTo(19, -17); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(10, -14); ctx.lineTo(19, -6); ctx.stroke();
+    }
+    ctx.restore();
+  }
+}
+
 function drawHUD() {
   ctx.save();
   ctx.setTransform(scaleK, 0, 0, scaleK, 0, 0);
@@ -1242,57 +1335,46 @@ function drawHUD() {
     ctx.fillStyle = 'rgba(255,255,255,0.94)';
     ctx.font = fontSpec(96, 800);
     ctx.fillText(Math.floor(S.dist) + ' m', VW / 2, top + 84);
-    ctx.font = fontSpec(26, 500);
-    ctx.fillStyle = 'rgba(255,255,255,0.52)';
-    ctx.fillText('距离', VW / 2, top + 122);
+    ctx.font = fontSpec(42, 500);
+    ctx.fillStyle = 'rgba(255,255,255,0.62)';
+    ctx.fillText('距离', VW / 2, top + 130);
 
-    // 分数
+    // 分数（42 世界 px = 320 宽 12.4 CSS px）
     ctx.textAlign = 'left';
-    ctx.font = fontSpec(34, 600);
-    ctx.fillStyle = 'rgba(255,255,255,0.82)';
-    ctx.fillText('得分 ' + Math.floor(S.score), pad, top + 34);
-    ctx.font = fontSpec(26, 500);
-    ctx.fillStyle = 'rgba(255,255,255,0.45)';
-    ctx.fillText('最佳 ' + Math.floor(S.best) + ' m', pad, top + 72);
+    ctx.font = fontSpec(44, 600);
+    ctx.fillStyle = 'rgba(255,255,255,0.88)';
+    ctx.fillText('得分 ' + Math.floor(S.score), pad, top + 40);
+    ctx.font = fontSpec(42, 500);
+    ctx.fillStyle = 'rgba(255,255,255,0.58)';
+    ctx.fillText('最佳 ' + Math.floor(S.best) + ' m', pad, top + 94);
 
-    // 连击
+    // 连击：左上竖排，给右上让出暂停 / 帮助
     if (S.combo >= 2) {
       var ms = comboMult(S.combo);
-      ctx.textAlign = 'right';
-      ctx.font = fontSpec(58, 800);
-      ctx.fillStyle = ms >= 2 ? '#ffd45e' : 'rgba(255,255,255,0.88)';
-      ctx.fillText('x' + S.combo, VW - pad, top + 40);
-      ctx.font = fontSpec(24, 500);
-      ctx.fillStyle = 'rgba(255,255,255,0.48)';
-      ctx.fillText('连抓 · 得分 x' + ms.toFixed(1), VW - pad, top + 76);
+      ctx.font = fontSpec(46, 800);
+      ctx.fillStyle = ms >= 2 ? '#ffd45e' : 'rgba(255,255,255,0.92)';
+      ctx.fillText('连抓 x' + S.combo, pad, top + 152);
+      ctx.font = fontSpec(42, 500);
+      ctx.fillStyle = 'rgba(255,255,255,0.58)';
+      ctx.fillText('得分×' + ms.toFixed(1), pad, top + 200);
     }
   }
 
-  // 静音键（视觉直径 60，热区 122 ≥ 44 逻辑像素）
-  var mx = VW - pad - 30, my = viewH - safeBotL - 86;
-  ctx.beginPath();
-  ctx.arc(mx, my, 30, 0, 6.283);
-  ctx.fillStyle = 'rgba(255,255,255,0.10)';
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(255,255,255,0.18)';
-  ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.arc(mx, my, 30, 0, 6.283); ctx.stroke();
-  ctx.fillStyle = 'rgba(255,255,255,0.78)';
-  ctx.textAlign = 'center';
-  ctx.font = fontSpec(28, 500);
-  ctx.fillText(Sfx.isMuted() ? '🔇' : '🔊', mx, my + 10);
+  // 帮助 / 暂停（右上，点开即暂停）＋静音（右下）
+  if (S.state !== 'dead') drawBtn(helpBtn(), 'help');
+  drawBtn(muteBtn(), 'mute');
 
   // 开局提示（前三个锚点内讲清两个动作）
   if (S.state === 'play' && S.grabs < 3) {
     ctx.textAlign = 'center';
-    ctx.font = fontSpec(34, 500);
-    ctx.globalAlpha = 0.6 + 0.3 * Math.sin(S.time * 3);
+    ctx.font = fontSpec(45, 600);
+    ctx.globalAlpha = 0.72 + 0.26 * Math.sin(S.time * 3);
     ctx.fillStyle = '#fff';
-    ctx.fillText('按住加力 · 松手甩出', VW / 2, viewH - safeBotL - 252);
-    ctx.font = fontSpec(27, 500);
-    ctx.globalAlpha *= 0.82;
-    ctx.fillStyle = 'rgba(200,228,255,0.95)';
-    ctx.fillText('飞出去后按住 = 俯冲压下去', VW / 2, viewH - safeBotL - 208);
+    ctx.fillText('按住加力 · 松手甩出', VW / 2, viewH - safeBotL - 262);
+    ctx.font = fontSpec(42, 500);
+    ctx.globalAlpha *= 0.9;
+    ctx.fillStyle = 'rgba(200,228,255,0.96)';
+    ctx.fillText('飞出去后按住 = 俯冲压下去', VW / 2, viewH - safeBotL - 210);
     ctx.globalAlpha = 1;
   }
   ctx.restore();
@@ -1304,17 +1386,21 @@ function drawTitle() {
   ctx.fillStyle = 'rgba(6,8,16,0.62)';
   ctx.fillRect(0, 0, VW, viewH);
   ctx.textAlign = 'center';
+  var u = uiScale();
   ctx.fillStyle = '#fff6e6';
-  ctx.font = fontSpec(118, 800);
-  ctx.fillText('荡', VW / 2, viewH * 0.36);
-  ctx.font = fontSpec(46, 700);
+  ctx.font = fontSpec(Math.round(118 * u), 800);
+  ctx.fillText('荡', VW / 2, viewH * 0.28);
+  ctx.font = fontSpec(Math.round(52 * u), 700);
   ctx.fillStyle = 'rgba(255,240,220,0.9)';
-  ctx.fillText('屋顶与森林', VW / 2, viewH * 0.36 + 70);
-  ctx.font = fontSpec(32, 500);
-  ctx.fillStyle = 'rgba(255,255,255,0.55)';
-  ctx.fillText('按住加力　松手甩出　空中按住俯冲', VW / 2, viewH * 0.36 + 160);
+  ctx.fillText('屋顶与森林', VW / 2, viewH * 0.39);
+  ctx.font = fontSpec(Math.round(42 * u), 500);
+  ctx.fillStyle = 'rgba(255,255,255,0.72)';
+  ctx.fillText('按住加力 · 松手甩出 · 空中按住俯冲', VW / 2, viewH * 0.47);
+  ctx.font = fontSpec(Math.round(42 * u), 600);
+  ctx.fillStyle = 'rgba(255,214,140,0.88)';
+  ctx.fillText('荡到最快时松手，甩得最远', VW / 2, viewH * 0.545);
   ctx.globalAlpha = 0.72 + 0.28 * Math.sin(S.time * 3);
-  ctx.font = fontSpec(38, 600);
+  ctx.font = fontSpec(Math.round(46 * u), 600);
   ctx.fillStyle = '#ffd98a';
   ctx.fillText('点击开始', VW / 2, viewH * 0.72);
   ctx.globalAlpha = 1;
@@ -1331,33 +1417,173 @@ function drawDead() {
   ctx.fillRect(0, 0, VW, viewH);
   ctx.globalAlpha = ov;
   ctx.textAlign = 'center';
+  var u = uiScale();
+  var isRec = S.dist > S.prevBest + 0.5 && S.dist > 1;
   ctx.fillStyle = 'rgba(255,255,255,0.92)';
-  ctx.font = fontSpec(66, 800);
-  ctx.fillText('坠落了', VW / 2, viewH * 0.34);
-  ctx.font = fontSpec(112, 800);
+  ctx.font = fontSpec(Math.round(68 * u), 800);
+  ctx.fillText('坠落了', VW / 2, viewH * 0.26);
+  ctx.font = fontSpec(Math.round(112 * u), 800);
   ctx.fillStyle = '#ffd98a';
-  ctx.fillText(Math.floor(S.dist) + ' m', VW / 2, viewH * 0.34 + 120);
-  ctx.font = fontSpec(34, 500);
-  ctx.fillStyle = 'rgba(255,255,255,0.6)';
-  ctx.fillText('得分 ' + Math.floor(S.score) + '　最高连抓 x' + S.maxCombo, VW / 2, viewH * 0.34 + 180);
-  ctx.fillText('最佳 ' + Math.floor(S.best) + ' m', VW / 2, viewH * 0.34 + 234);
+  ctx.fillText(Math.floor(S.dist) + ' m', VW / 2, viewH * 0.365);
 
-  // 差一点：这一把离锚点最近只差多少 / 俯冲抓了几次
-  var sub = [];
-  if (S.nearGap < 420) sub.push('最近差 ' + Math.round(S.nearGap) + ' px 就抓到了');
-  if (S.dives > 0) sub.push('俯冲抓 ' + S.dives + ' 次');
-  if (sub.length) {
-    ctx.font = fontSpec(29, 500);
-    ctx.fillStyle = 'rgba(255,214,140,0.82)';
-    ctx.fillText(sub.join('　·　'), VW / 2, viewH * 0.34 + 288);
+  // 破纪录时只留一行「新纪录」，不再和「最佳」重复同一个数字
+  ctx.font = fontSpec(Math.round(42 * u), 600);
+  if (isRec) {
+    ctx.fillStyle = '#ffe07a';
+    ctx.fillText('新纪录', VW / 2, viewH * 0.425);
+  } else {
+    ctx.fillStyle = 'rgba(255,255,255,0.62)';
+    ctx.fillText('最佳 ' + Math.floor(S.best) + ' m', VW / 2, viewH * 0.425);
+  }
+  ctx.font = fontSpec(Math.round(42 * u), 500);
+  ctx.fillStyle = 'rgba(255,255,255,0.66)';
+  ctx.fillText('得分 ' + Math.floor(S.score) + ' · 最高连抓 x' + S.maxCombo, VW / 2, viewH * 0.485);
+
+  // 复盘用玩家语言，不报 px
+  ctx.fillStyle = 'rgba(255,214,140,0.86)';
+  if (S.nearGap < 60) ctx.fillText('就差一点点，再压一下就抓到了', VW / 2, viewH * 0.545);
+  else if (S.nearGap < 160) ctx.fillText('差一点就抓到了', VW / 2, viewH * 0.545);
+  else if (S.nearGap < 420) ctx.fillText('这次甩高了，空中按住能压下来', VW / 2, viewH * 0.545);
+  if (S.dives > 0) {
+    ctx.fillStyle = 'rgba(255,255,255,0.56)';
+    ctx.fillText('俯冲抓用了 ' + S.dives + ' 次', VW / 2, viewH * 0.605);
+  } else {
+    ctx.fillStyle = 'rgba(200,228,255,0.9)';
+    ctx.fillText('空中按住 = 俯冲，能压下来再抓', VW / 2, viewH * 0.605);
   }
 
   if (dt > 0.75) {
     ctx.globalAlpha = ov * (0.55 + 0.4 * Math.sin(S.time * 3));
-    ctx.font = fontSpec(38, 600);
+    ctx.font = fontSpec(Math.round(46 * u), 600);
     ctx.fillStyle = '#ffd98a';
-    ctx.fillText('点击重来', VW / 2, viewH * 0.74);
+    ctx.fillText('点击重来', VW / 2, viewH * 0.76);
   }
+  ctx.restore();
+}
+
+/* ---------------------------------------------------- 暂停 / 帮助 / 横屏 */
+function drawMenu(B) {
+  ctx.fillStyle = '#ffd06e';
+  rr(B.resume.x - B.resume.w / 2, B.resume.y - B.resume.h / 2, B.resume.w, B.resume.h, 34);
+  ctx.fillStyle = '#241a08';
+  ctx.font = fontSpec(50, 700);
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'center';
+  ctx.fillText('继续', B.resume.x, B.resume.y + 2);
+
+  ctx.fillStyle = 'rgba(255,255,255,0.10)';
+  rr(B.home.x - B.home.w / 2, B.home.y - B.home.h / 2, B.home.w, B.home.h, 34);
+  ctx.strokeStyle = 'rgba(255,255,255,0.42)';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(B.home.x - B.home.w / 2 + 34, B.home.y - B.home.h / 2);
+  ctx.arcTo(B.home.x + B.home.w / 2, B.home.y - B.home.h / 2, B.home.x + B.home.w / 2, B.home.y + B.home.h / 2, 34);
+  ctx.arcTo(B.home.x + B.home.w / 2, B.home.y + B.home.h / 2, B.home.x - B.home.w / 2, B.home.y + B.home.h / 2, 34);
+  ctx.arcTo(B.home.x - B.home.w / 2, B.home.y + B.home.h / 2, B.home.x - B.home.w / 2, B.home.y - B.home.h / 2, 34);
+  ctx.arcTo(B.home.x - B.home.w / 2, B.home.y - B.home.h / 2, B.home.x + B.home.w / 2, B.home.y - B.home.h / 2, 34);
+  ctx.closePath();
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(255,255,255,0.92)';
+  ctx.font = fontSpec(46, 600);
+  ctx.fillText('回到标题', B.home.x, B.home.y + 2);
+  ctx.textBaseline = 'alphabetic';
+}
+
+function drawPaused() {
+  ctx.save();
+  ctx.setTransform(scaleK, 0, 0, scaleK, 0, 0);
+  ctx.fillStyle = 'rgba(6,8,16,0.78)';
+  ctx.fillRect(0, 0, VW, viewH);
+  ctx.textAlign = 'center';
+  var u = uiScale();
+  ctx.fillStyle = '#fff6e6';
+  ctx.font = fontSpec(Math.round(74 * u), 800);
+  ctx.fillText('已暂停', VW / 2, viewH * 0.36);
+  ctx.font = fontSpec(Math.round(42 * u), 500);
+  ctx.fillStyle = 'rgba(255,255,255,0.62)';
+  ctx.fillText('点任意处继续', VW / 2, viewH * 0.42);
+  drawMenu(menuBtns());
+  ctx.restore();
+}
+
+function drawMenu(B) {
+  var u = uiScale();
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffd06e';
+  rr(B.resume.x - B.resume.w / 2, B.resume.y - B.resume.h / 2, B.resume.w, B.resume.h, Math.round(34 * u));
+  ctx.fillStyle = '#241a08';
+  ctx.font = fontSpec(Math.round(50 * u), 700);
+  ctx.textBaseline = 'middle';
+  ctx.fillText('继续', B.resume.x, B.resume.y + 2);
+
+  ctx.fillStyle = 'rgba(255,255,255,0.10)';
+  rr(B.home.x - B.home.w / 2, B.home.y - B.home.h / 2, B.home.w, B.home.h, Math.round(34 * u));
+  ctx.strokeStyle = 'rgba(255,255,255,0.42)';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(B.home.x - B.home.w / 2 + 34, B.home.y - B.home.h / 2);
+  ctx.arcTo(B.home.x + B.home.w / 2, B.home.y - B.home.h / 2, B.home.x + B.home.w / 2, B.home.y + B.home.h / 2, 34);
+  ctx.arcTo(B.home.x + B.home.w / 2, B.home.y + B.home.h / 2, B.home.x - B.home.w / 2, B.home.y + B.home.h / 2, 34);
+  ctx.arcTo(B.home.x - B.home.w / 2, B.home.y + B.home.h / 2, B.home.x - B.home.w / 2, B.home.y - B.home.h / 2, 34);
+  ctx.arcTo(B.home.x - B.home.w / 2, B.home.y - B.home.h / 2, B.home.x + B.home.w / 2, B.home.y - B.home.h / 2, 34);
+  ctx.closePath();
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(255,255,255,0.92)';
+  ctx.font = fontSpec(Math.round(46 * u), 600);
+  ctx.fillText('回到标题', B.home.x, B.home.y + 2);
+  ctx.textBaseline = 'alphabetic';
+}
+
+function drawHelp() {
+  ctx.save();
+  ctx.setTransform(scaleK, 0, 0, scaleK, 0, 0);
+  ctx.fillStyle = 'rgba(6,8,16,0.9)';
+  ctx.fillRect(0, 0, VW, viewH);
+  ctx.textAlign = 'center';
+  var u = uiScale();
+  ctx.fillStyle = '#fff6e6';
+  ctx.font = fontSpec(Math.round(64 * u), 800);
+  ctx.fillText('怎么玩', VW / 2, viewH * 0.16);
+  var lines = [
+    '在绳上按住：越荡越高',
+    '松手：沿切线飞出去',
+    '空中按住：俯冲压下去',
+    '荡到最快时松手，甩得最远',
+    '抓住下一个檐口或树枝',
+    '抓空坠落，点屏幕重来'
+  ];
+  ctx.font = fontSpec(Math.round(42 * u), 500);
+  ctx.fillStyle = 'rgba(255,255,255,0.86)';
+  for (var i = 0; i < lines.length; i++) {
+    ctx.fillText(lines[i], VW / 2, viewH * (0.27 + i * 0.075));
+  }
+  drawMenu(menuBtns(0.75));
+  ctx.restore();
+}
+
+function drawLandscape() {
+  ctx.save();
+  ctx.setTransform(scaleK, 0, 0, scaleK, 0, 0);
+  ctx.fillStyle = '#0a0d16';
+  ctx.fillRect(0, 0, VW, viewH);
+  ctx.textAlign = 'center';
+  // 手机图标：竖着的圆角块 + 转回箭头
+  var cx = VW / 2, cy = viewH * 0.34;
+  ctx.strokeStyle = '#ffd98a';
+  ctx.lineWidth = 6;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 74, 0, 6.283);
+  ctx.stroke();
+  ctx.fillStyle = '#ffd98a';
+  rr(cx - 26, cy - 46, 52, 92, 12);
+  ctx.fillStyle = '#0a0d16';
+  ctx.beginPath(); ctx.arc(cx, cy + 34, 5, 0, 6.283); ctx.fill();
+  ctx.fillStyle = '#fff6e6';
+  ctx.font = fontSpec(58, 700);
+  ctx.fillText('请把手机竖过来', cx, viewH * 0.58);
+  ctx.font = fontSpec(40, 500);
+  ctx.fillStyle = 'rgba(255,255,255,0.62)';
+  ctx.fillText('横屏玩不了，转回竖屏接着荡', cx, viewH * 0.58 + 62);
   ctx.restore();
 }
 
@@ -1393,23 +1619,54 @@ function render() {
   drawHUD();
   if (S.state === 'title') drawTitle();
   if (S.state === 'dead') drawDead();
+  if (S.state === 'paused' && !helpOpen) drawPaused();
+  if (helpOpen) drawHelp();
+  if (LAND) drawLandscape();
 }
 
 /* ------------------------------------------------------------------ 输入  */
-function muteRectHit(x, y) {
-  var k = cssW / VW;
-  var mx = (VW - 42 - 30) * k;
-  var my = (viewH - safeBotL - 86) * k;
-  var r = 61 * k;                       // 热区
-  return (x - mx) * (x - mx) + (y - my) * (y - my) < r * r;
+function openPause() {
+  if (S.state !== 'play') return;
+  helpOpen = false;
+  helpReturn = 'play';
+  S.state = 'paused';
+  P.holding = false;
+  P.dive = false;
+  P.diveT = 0;
+  Sfx.holdOff();
+}
+function openHelp() {
+  if (S.state !== 'play' && S.state !== 'paused' && S.state !== 'title') return;
+  if (S.state !== 'paused') helpReturn = S.state;
+  helpOpen = true;
+  S.state = 'paused';
+  P.holding = false;
+  P.dive = false;
+  Sfx.holdOff();
+}
+function closeHelp() {
+  helpOpen = false;
+  S.state = helpReturn || 'play';
 }
 
 function onDown(e) {
-  if (e && e.clientX !== undefined && muteRectHit(e.clientX, e.clientY)) {
-    Sfx.toggle();
+  if (LAND) return;                      // 横屏遮罩：不响应
+  if (helpOpen) {
+    var H = menuBtns(0.75);
+    if (hitRect(e, H.home.x, H.home.y, H.home.w, H.home.h)) { closeHelp(); S.state = 'title'; return; }
+    closeHelp();                          // 继续 / 点任意处继续
     return;
   }
-  if (S.state === 'title') { reset(); Sfx.init(); return; }
+  if (S.state === 'paused') {
+    if (hitC(e, helpBtn())) { openHelp(); return; }
+    var B = menuBtns();
+    if (hitRect(e, B.home.x, B.home.y, B.home.w, B.home.h)) { S.state = 'title'; return; }
+    S.state = helpReturn || 'play';      // 继续 / 点任意处继续
+    return;
+  }
+  if (hitC(e, muteBtn())) { Sfx.toggle(); return; }
+  if (S.state !== 'dead' && hitC(e, helpBtn())) { openHelp(); return; }
+  if (S.state === 'title') { helpReturn = 'play'; reset(); Sfx.init(); return; }
   if (S.state === 'dead') {
     if (S.time - S.deadAt > 0.7) reset();
     return;
@@ -1435,6 +1692,10 @@ function onUp() {
 cv.addEventListener('pointerdown', function (e) { e.preventDefault(); onDown(e); });
 window.addEventListener('pointerup', function (e) { onUp(); });
 window.addEventListener('pointercancel', function () { onUp(); });
+// 切后台自动暂停，别让人回来发现已经摔了
+document.addEventListener('visibilitychange', function () {
+  if (document.hidden) openPause();
+});
 window.addEventListener('keydown', function (e) {
   if (e.code === 'Space' || e.key === ' ') { e.preventDefault(); if (!e.repeat) onDown(null); }
 });
@@ -1451,7 +1712,7 @@ function frame(now) {
   last = now;
   acc += dt;
   var guard = 0;
-  if (!window.__freeze) {
+  if (!window.__freeze && !LAND) {
     while (acc >= DT && guard++ < 8) { step(DT); acc -= DT; }
   } else { acc = 0; }
   try { render(); } catch (e) { if (!__err) { __err = (e && e.stack) || String(e); window.__err = __err; } }
@@ -1463,7 +1724,9 @@ requestAnimationFrame(frame);
 
 /* ------------------------------------------------------- 自检 / 调试接口 */
 window.__game = { S: S, P: P, A: A, reset: reset, step: step, themeAt: themeAt,
-  cam: function () { return { x: camX, y: camY, viewH: viewH, scaleK: scaleK }; } };
+  cam: function () { return { x: camX, y: camY, viewH: viewH, scaleK: scaleK }; },
+  ui: function () { return { land: LAND, help: helpOpen, helpReturn: helpReturn,
+    mute: muteBtn(), helpBtn: helpBtn(), menu: menuBtns() }; } };
 window.__reach = reachMax;
 window.__anchors = function () { return A; };
 window.__bounds = function () { return BOUNDS.slice(); };
