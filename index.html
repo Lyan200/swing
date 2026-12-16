@@ -15,7 +15,7 @@
 <canvas id="c"></canvas>
 <script>
 /* =========================================================================
-   荡 · 屋顶与森林   v0.4
+   荡 · 屋顶与森林   v0.5
    v0.2 基础：单指跑酷，按住＝加力摆动，松手＝沿切线甩出，磁吸抓下一个锚点。
    v0.3 新增：
      1) 空中按住＝俯冲（收腿下压，重力 ×2.2、不吃横向阻力）→ 飞过头之后
@@ -32,6 +32,10 @@
      6) 死亡面板：破纪录只显示「新纪录」，复盘文案换成玩家语言（不再报 px），
         没俯冲过就提示俯冲操作。
      7) 首屏补一句「荡到最快时松手，甩得最远」，说明松手时机才是决定距离的关键。
+   v0.5 修改（复测 P2）：
+     1) 暂停 / 帮助遮罩期间，静音键只静音、「?」只开关帮助，都不会让游戏继续；
+        两个按钮画在遮罩之上。
+     2) 开局两行教程行距 52 → 96 世界 px（320 宽约 15 CSS），第一行闪烁幅度收敛。
    全部画面由 Canvas 2D 代码绘制，不用任何外部图片 / 字体 / 音频文件。
    ========================================================================= */
 (function () {
@@ -1368,13 +1372,13 @@ function drawHUD() {
   if (S.state === 'play' && S.grabs < 3) {
     ctx.textAlign = 'center';
     ctx.font = fontSpec(45, 600);
-    ctx.globalAlpha = 0.72 + 0.26 * Math.sin(S.time * 3);
+    ctx.globalAlpha = 0.88 + 0.12 * Math.sin(S.time * 3);
     ctx.fillStyle = '#fff';
-    ctx.fillText('按住加力 · 松手甩出', VW / 2, viewH - safeBotL - 262);
+    ctx.fillText('按住加力 · 松手甩出', VW / 2, viewH - safeBotL - 300);
     ctx.font = fontSpec(42, 500);
     ctx.globalAlpha *= 0.9;
     ctx.fillStyle = 'rgba(200,228,255,0.96)';
-    ctx.fillText('飞出去后按住 = 俯冲压下去', VW / 2, viewH - safeBotL - 210);
+    ctx.fillText('飞出去后按住 = 俯冲压下去', VW / 2, viewH - safeBotL - 204);
     ctx.globalAlpha = 1;
   }
   ctx.restore();
@@ -1501,8 +1505,10 @@ function drawPaused() {
   ctx.fillText('已暂停', VW / 2, viewH * 0.36);
   ctx.font = fontSpec(Math.round(42 * u), 500);
   ctx.fillStyle = 'rgba(255,255,255,0.62)';
-  ctx.fillText('点任意处继续', VW / 2, viewH * 0.42);
+  ctx.fillText('点空白处继续', VW / 2, viewH * 0.42);
   drawMenu(menuBtns());
+  drawBtn(helpBtn(), 'help');
+  drawBtn(muteBtn(), 'mute');
   ctx.restore();
 }
 
@@ -1558,6 +1564,8 @@ function drawHelp() {
     ctx.fillText(lines[i], VW / 2, viewH * (0.27 + i * 0.075));
   }
   drawMenu(menuBtns(0.75));
+  drawBtn(helpBtn(), 'help');
+  drawBtn(muteBtn(), 'mute');
   ctx.restore();
 }
 
@@ -1651,20 +1659,25 @@ function closeHelp() {
 
 function onDown(e) {
   if (LAND) return;                      // 横屏遮罩：不响应
+  if (hitC(e, muteBtn())) { Sfx.toggle(); return; }   // 任何状态只静音，不推进游戏
   if (helpOpen) {
+    if (hitC(e, helpBtn())) {             // 「?」只关帮助：回暂停层或标题，不恢复游戏
+      helpOpen = false;
+      S.state = (helpReturn === 'title') ? 'title' : 'paused';
+      return;
+    }
     var H = menuBtns(0.75);
     if (hitRect(e, H.home.x, H.home.y, H.home.w, H.home.h)) { closeHelp(); S.state = 'title'; return; }
-    closeHelp();                          // 继续 / 点任意处继续
-    return;
+    if (hitRect(e, H.resume.x, H.resume.y, H.resume.w, H.resume.h)) { closeHelp(); return; }
+    return;                               // 其余位置在帮助层不响应
   }
   if (S.state === 'paused') {
     if (hitC(e, helpBtn())) { openHelp(); return; }
     var B = menuBtns();
     if (hitRect(e, B.home.x, B.home.y, B.home.w, B.home.h)) { S.state = 'title'; return; }
-    S.state = helpReturn || 'play';      // 继续 / 点任意处继续
+    S.state = helpReturn || 'play';      // 点任意处继续
     return;
   }
-  if (hitC(e, muteBtn())) { Sfx.toggle(); return; }
   if (S.state !== 'dead' && hitC(e, helpBtn())) { openHelp(); return; }
   if (S.state === 'title') { helpReturn = 'play'; reset(); Sfx.init(); return; }
   if (S.state === 'dead') {
