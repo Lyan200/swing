@@ -1,0 +1,1374 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#0a0d16">
+<title>荡 · 屋顶与森林</title>
+<style>
+  html,body{margin:0;padding:0;height:100%;background:#0a0d16;overflow:hidden;}
+  canvas{display:block;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent;}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+/* =========================================================================
+   荡 · 屋顶与森林   v0.1 可玩原型
+   单指跑酷：按住＝加力摆动，松手＝沿切线甩出，靠磁吸抓住下一个锚点。
+   全部画面由 Canvas 2D 代码绘制，不用任何外部图片 / 字体 / 音频文件。
+   ========================================================================= */
+(function () {
+'use strict';
+
+/* ---------------------------------------------------------------- 基础工具 */
+var VW = 1080;
+var cv = document.getElementById('c');
+var ctx = cv.getContext('2d', { alpha: false });
+
+var DPR = Math.min(2.5, window.devicePixelRatio || 1);
+var cssW = 0, cssH = 0, scaleK = 1, viewH = 1920;
+
+/* 安全区探针（刘海 / 底部小横条） */
+var safeTopL = 0, safeBotL = 0;
+var safeProbe = document.createElement('div');
+safeProbe.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);pointer-events:none;visibility:hidden;';
+document.body.appendChild(safeProbe);
+
+function resize() {
+  cssW = Math.max(320, window.innerWidth);
+  cssH = Math.max(420, window.innerHeight);
+  cv.width = Math.round(cssW * DPR);
+  cv.height = Math.round(cssH * DPR);
+  cv.style.width = cssW + 'px';
+  cv.style.height = cssH + 'px';
+  scaleK = cv.width / VW;
+  viewH = cv.height / scaleK;
+  var k = VW / cssW;
+  var sc = window.getComputedStyle(safeProbe);
+  safeTopL = (parseFloat(sc.paddingTop) || 0) * k;
+  safeBotL = (parseFloat(sc.paddingBottom) || 0) * k;
+  if (safeTopL < 40) safeTopL = 40;   // 没有 env() 时也给状态栏留位
+  if (safeBotL < 0) safeBotL = 0;
+}
+window.addEventListener('resize', resize);
+window.addEventListener('orientationchange', function () { setTimeout(resize, 120); });
+resize();
+
+function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+function lerp(a, b, t) { return a + (b - a) * t; }
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = a + 0x6D2B79F5 | 0;
+    var t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+function hash2(x, y, s) {
+  var h = (x * 374761393 + y * 668265263 + s * 2246822519) | 0;
+  h = Math.imul(h ^ h >>> 13, 1274126177);
+  return h ^ h >>> 16;
+}
+
+/* ------------------------------------------------------------------ 音效  */
+var Sfx = (function () {
+  var ac = null, master = null, noise = null, muted = false;
+  function init() {
+    if (ac) return;
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    try { ac = new AC(); } catch (e) { return; }
+    master = ac.createGain();
+    master.gain.value = 0.55;
+    master.connect(ac.destination);
+    var len = Math.floor(ac.sampleRate * 0.6);
+    noise = ac.createBuffer(1, len, ac.sampleRate);
+    var d = noise.getChannelData(0);
+    for (var i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+  }
+  function resume() { if (ac && ac.state === 'suspended') ac.resume(); }
+  function env(g, t0, vol, dur) {
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(vol, t0 + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  }
+  function whoosh() {
+    if (!ac || muted) return;
+    var t = ac.currentTime;
+    var src = ac.createBufferSource(); src.buffer = noise;
+    var bp = ac.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = 0.9;
+    bp.frequency.setValueAtTime(320, t);
+    bp.frequency.exponentialRampToValueAtTime(1500, t + 0.12);
+    bp.frequency.exponentialRampToValueAtTime(2250, t + 0.3);
+    var g = ac.createGain(); env(g, t, 0.2, 0.32);
+    src.connect(bp); bp.connect(g); g.connect(master);
+    src.start(t); src.stop(t + 0.36);
+  }
+  function grab() {
+    if (!ac || muted) return;
+    var t = ac.currentTime;
+    var o = ac.createOscillator(); o.type = 'triangle';
+    o.frequency.setValueAtTime(230, t);
+    o.frequency.exponentialRampToValueAtTime(98, t + 0.1);
+    var g = ac.createGain(); env(g, t, 0.3, 0.14);
+    o.connect(g); g.connect(master); o.start(t); o.stop(t + 0.17);
+    var src = ac.createBufferSource(); src.buffer = noise;
+    var hp = ac.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 2600;
+    var g2 = ac.createGain(); env(g2, t, 0.1, 0.045);
+    src.connect(hp); hp.connect(g2); g2.connect(master);
+    src.start(t); src.stop(t + 0.07);
+  }
+  var PENT = [0, 2, 4, 7, 9];
+  function combo(n) {
+    if (!ac || muted) return;
+    var t = ac.currentTime;
+    var idx = Math.max(0, Math.min(n, 20) - 3);
+    var deg = PENT[idx % 5] + 12 * Math.floor(idx / 5);
+    var f = Math.min(2093, 523.25 * Math.pow(2, deg / 12));
+    var o = ac.createOscillator(); o.type = 'triangle';
+    o.frequency.setValueAtTime(f, t);
+    var o2 = ac.createOscillator(); o2.type = 'sine';
+    o2.frequency.setValueAtTime(f * 2.003, t);
+    var g = ac.createGain(); env(g, t, 0.16, 0.19);
+    var g2 = ac.createGain(); env(g2, t, 0.05, 0.12);
+    o.connect(g); g.connect(master); o.start(t); o.stop(t + 0.21);
+    o2.connect(g2); g2.connect(master); o2.start(t); o2.stop(t + 0.14);
+  }
+  function fall() {
+    if (!ac || muted) return;
+    var t = ac.currentTime;
+    var o = ac.createOscillator(); o.type = 'sawtooth';
+    o.frequency.setValueAtTime(300, t);
+    o.frequency.exponentialRampToValueAtTime(52, t + 0.6);
+    var lp = ac.createBiquadFilter(); lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(1800, t);
+    lp.frequency.exponentialRampToValueAtTime(200, t + 0.6);
+    var g = ac.createGain(); env(g, t, 0.2, 0.66);
+    o.connect(lp); lp.connect(g); g.connect(master); o.start(t); o.stop(t + 0.68);
+  }
+  // 加力层：按住时垫一层低频风声，松开淡出
+  var holdOsc = null, holdG = null, holdNoise = null;
+  function holdOn() {
+    if (!ac || muted) return;
+    if (holdOsc) { holdG.gain.cancelScheduledValues(ac.currentTime); holdG.gain.linearRampToValueAtTime(0.055, ac.currentTime + 0.12); return; }
+    var t = ac.currentTime;
+    holdOsc = ac.createOscillator(); holdOsc.type = 'sine';
+    holdOsc.frequency.value = 92;
+    var lfo = ac.createOscillator(); lfo.type = 'sine'; lfo.frequency.value = 5.4;
+    var lfoG = ac.createGain(); lfoG.gain.value = 16;
+    lfo.connect(lfoG); lfoG.connect(holdOsc.frequency);
+    holdG = ac.createGain(); holdG.gain.value = 0.0001;
+    holdOsc.connect(holdG); holdG.connect(master);
+    holdNoise = ac.createBufferSource(); holdNoise.buffer = noise; holdNoise.loop = true;
+    var bp = ac.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = 1.4; bp.frequency.value = 620;
+    var ng = ac.createGain(); ng.gain.value = 0.5;
+    holdNoise.connect(bp); bp.connect(ng); ng.connect(holdG);
+    holdOsc.start(t); lfo.start(t); holdNoise.start(t);
+    holdG.gain.linearRampToValueAtTime(0.055, t + 0.1);
+  }
+  function holdOff() {
+    if (!ac || !holdG) return;
+    var t = ac.currentTime;
+    holdG.gain.cancelScheduledValues(t);
+    holdG.gain.linearRampToValueAtTime(0.0001, t + 0.14);
+  }
+  // 场景切换：两声低钟
+  function transition() {
+    if (!ac || muted) return;
+    var t0 = ac.currentTime;
+    var notes = [392, 523.25];
+    for (var i = 0; i < 2; i++) {
+      var o = ac.createOscillator(); o.type = 'sine';
+      o.frequency.setValueAtTime(notes[i], t0 + i * 0.16);
+      var g = ac.createGain(); env(g, t0 + i * 0.16, 0.12, 0.9);
+      o.connect(g); g.connect(master);
+      o.start(t0 + i * 0.16); o.stop(t0 + i * 0.16 + 0.95);
+    }
+  }
+  window.addEventListener('pointerdown', function () { init(); resume(); }, { once: false });
+  return {
+    init: init, whoosh: whoosh, grab: grab, combo: combo, fall: fall,
+    holdOn: holdOn, holdOff: holdOff, transition: transition,
+    toggle: function () { muted = !muted; if (master) master.gain.value = muted ? 0 : 0.55; return muted; },
+    isMuted: function () { return muted; }
+  };
+})();
+
+/* ------------------------------------------------------------ 物理与世界观 */
+var GRAV = 2000;
+var PUMP = 3100;
+var VMAX = 1520;
+var GRAB_R = 155;      // 磁吸半径（实测：122 时松手窗口只有 13°，太苛刻；155 时 25–60°）
+var MIN_ROPE = 175, MAX_ROPE = 330;
+var SEG = 3600;              // 主题段长度（世界 x）
+var DT = 1 / 120;
+
+var PAL = [
+  { // 0 · 山宅屋顶（暮色，建筑走剪影，靠灯笼提亮）
+    sky: [[0, '#070a1c'], [0.36, '#171a3c'], [0.72, '#3d2b4c'], [1, '#6b3a3e']],
+    far: '#111328', mid: '#181a30', near: '#0c0e1e',
+    tile: '#171a2e', tileHi: '#3e4670', wall: '#2b2740', wallDark: '#1d1a2c',
+    lamp: '#ff8a4a', glow: '#ffb066'
+  },
+  { // 1 · 森林（夜）
+    sky: [[0, '#050f14'], [0.42, '#0d2422'], [0.78, '#173a30'], [1, '#2c5643']],
+    far: '#0c2a28', mid: '#103429', near: '#071a16',
+    leaf1: '#0e3128', leaf2: '#164536', leaf3: '#1e5b42',
+    vine: '#2b6b4e', firefly: '#ffe98a'
+  }
+];
+
+var A = [];                    // 锚点序列
+var S = { state: 'title', time: 0, dist: 0, score: 0, best: 0, combo: 0, maxCombo: 0, grabs: 0, cur: 0, deadAt: 0, hint: 0, perfect: 0 };
+var P = { x: 0, y: 253, vx: 0, vy: 0, a: null, ropeLen: 290, holding: false, ang: 0, holdT: 0 };
+var camX = 0, camY = 0, camTY = 0;
+var lastTheme = -1;
+var parts = [];
+var boards = [];               // 人甩出去后留在锚点上荡空的坐板
+var worldSeed = (Math.random() * 1e9) | 0;
+
+try { S.best = parseFloat(localStorage.getItem('dang_best') || '0') || 0; } catch (e) { S.best = 0; }
+
+/* ---------------------------------------------------------- 分段表（策划 v1.0）
+   难度按「第几个锚点」推进，1.7 锚/秒 ≈ 策划给的存活时间表。
+   th: 0 山宅屋顶 / 1 森林 / -1 交替；vis: 看得见几个锚点（雾）
+   ---------------------------------------------------------------------- */
+var SEGS = [
+  { name: '檐口热身', th: 0, gapMin: 320, gapMax: 385, dyMin: -20, dyMax: 60, move: 0.00, ampMin: 0, ampMax: 26, vis: 9 },
+  { name: '瓦脊长荡', th: 0, gapMin: 340, gapMax: 420, dyMin: 20, dyMax: 140, move: 0.08, ampMin: 20, ampMax: 30, vis: 9 },
+  { name: '跳脊跨沟', th: 0, gapMin: 380, gapMax: 460, dyMin: 80, dyMax: 220, move: 0.20, ampMin: 26, ampMax: 50, vis: 9 },
+  { name: '林梢入雾', th: 1, gapMin: 330, gapMax: 415, dyMin: -20, dyMax: 120, move: 0.30, ampMin: 30, ampMax: 60, vis: 3 },
+  { name: '低枝窄窗', th: 1, gapMin: 270, gapMax: 335, dyMin: -30, dyMax: 45, move: 0.35, ampMin: 30, ampMax: 50, vis: 2 },
+  { name: '雷雨屋脊', th: 0, gapMin: 380, gapMax: 460, dyMin: 80, dyMax: 240, move: 0.40, ampMin: 50, ampMax: 80, vis: 3 },
+  { name: '月下高枝', th: 1, gapMin: 360, gapMax: 450, dyMin: -45, dyMax: 240, move: 0.45, ampMin: 50, ampMax: 80, vis: 2 },
+  { name: '无尽回廊', th: -1, gapMin: 320, gapMax: 470, dyMin: -45, dyMax: 250, move: 0.52, ampMin: 40, ampMax: 80, vis: 3 }
+];
+var SEG_START = [0, 13, 35, 61, 88, 112, 141, 176];
+function segOf(i) {
+  var k = 0;
+  for (var j = 0; j < SEG_START.length; j++) if (i >= SEG_START[j]) k = j;
+  return k;
+}
+function themeOfAnchor(i) {
+  var k = segOf(i), th = SEGS[k].th;
+  if (th < 0) th = Math.floor((i - SEG_START[7]) / 24) % 2;
+  return th;
+}
+
+/* 主题边界（装饰格按世界 x 查主题；交界留空窗带 —— 美术 §2） */
+var BOUNDS = [];
+function themeAt(x) {
+  var th = BOUNDS.length ? BOUNDS[0].th : 0, next = th, blend = 0;
+  for (var i = 0; i < BOUNDS.length; i++) {
+    if (BOUNDS[i].x <= x) th = BOUNDS[i].th;
+    else { var d = BOUNDS[i].x - x; if (d < 300) { blend = 1 - d / 300; } next = BOUNDS[i].th; break; }
+  }
+  return { cur: th, next: next, blend: blend * 0.92 };
+}
+
+/* ---------------------------------------------- 可达包线（解析实测，取代拍数）
+   对每个高度差 dy，算出「从摆弧上任意点松手、磁吸能碰到的最远水平距离」。
+   ---------------------------------------------------------------------- */
+var REACH = (function () {
+  var TM = 1.34, R = GRAB_R, res = [];
+  for (var dy = -80; dy <= 320; dy += 10) {
+    var best = 0;
+    for (var L = 250; L <= 320; L += 35) {
+      for (var th = -TM; th <= TM; th += 0.04) {
+        var px = L * Math.sin(th), py = L * Math.cos(th);
+        var v = Math.sqrt(Math.max(0, 2 * GRAV * L * (Math.cos(th) - Math.cos(TM))));
+        if (v < 40) continue;
+        var vx = v * Math.cos(th), vy = -v * Math.sin(th);
+        for (var t = 0.02; t < 1.8; t += 0.02) {
+          var y = py + vy * t + 0.5 * GRAV * t * t;
+          var dd = Math.abs(y - dy);
+          if (dd < R) {
+            var w = Math.sqrt(R * R - dd * dd);
+            var hi = px + vx * t + w;
+            if (hi > best) best = hi;
+          }
+          if (y > py + 1600) break;
+        }
+      }
+    }
+    res.push(best);
+  }
+  return res;
+})();
+function reachMax(dy) {
+  var idx = (dy + 80) / 10;
+  if (idx <= 0) return REACH[0];
+  if (idx >= REACH.length - 1) return REACH[REACH.length - 1];
+  var i0 = Math.floor(idx), f = idx - i0;
+  return REACH[i0] * (1 - f) + REACH[i0 + 1] * f;
+}
+
+function genAnchor(i) {
+  var prev = A[i - 1];
+  var seg = SEGS[segOf(i)];
+  var r = mulberry32(hash2(i, 7, 91 + worldSeed));
+  var gapT = seg.gapMin + r() * (seg.gapMax - seg.gapMin);
+  var dyT = (seg.dyMin + r() * (seg.dyMax - seg.dyMin)) * (0.82 + 0.18 * r());
+  var yRaw = clamp(prev.y + dyT - prev.y * 0.45, -700, 700);
+  var dy = yRaw - prev.y;
+  if (dy < -45) { yRaw = prev.y - 45; dy = -45; }
+
+  // 连续 3 锚爬升超过 180 → 强制往下走（策划 §2）
+  if (i >= 4) {
+    var rise3 = A[i - 3].y - prev.y;
+    if (rise3 > 180) { dy = 60 + r() * 60; yRaw = prev.y + dy; }
+  }
+
+  // 移动锚：不连续；移动锚之后的一个锚点静止（策划 §2）
+  var mvRate = Math.min(0.6, seg.move);
+  var mv = (i >= 12 && !prev.mv && r() < mvRate);
+  var amp = mv ? (seg.ampMin + r() * (seg.ampMax - seg.ampMin)) : 0;
+
+  // 预留两个锚点各自摆动的余量，再按可达包线收口 → P0「无解锚点」根治
+  var reserve = (prev.mv ? prev.amp : 0) + amp;
+  var cap = reachMax(dy) * 0.92 - reserve;
+  if (cap < 210) {
+    dy = clamp(dy * 0.5, -30, 60); yRaw = prev.y + dy;
+    cap = reachMax(dy) * 0.92 - reserve;
+  }
+  var gx = Math.min(gapT, cap);        // cap 已是「该高度差下的最远水平距离」
+  if (gx < 205) { dy = clamp(dy, -20, 50); yRaw = prev.y + dy; gx = 215; }
+
+  var a = { i: i, x: prev.x + gx, y: yRaw, mv: mv, amp: amp, w: 0, ph: 0, pop: 0, vis: seg.vis };
+  if (mv) {
+    a.w = (0.55 + r() * 0.6) * (r() < 0.5 ? -1 : 1);
+    a.ph = r() * 6.283;
+    a.bx = a.x;
+  }
+  // 主题边界
+  var th = themeOfAnchor(i);
+  if (i === 1) { BOUNDS.length = 0; BOUNDS.push({ x: -1e9, th: themeOfAnchor(0) }); }
+  if (BOUNDS.length && BOUNDS[BOUNDS.length - 1].th !== th) BOUNDS.push({ x: a.x, th: th });
+  return a;
+}
+function ensureAnchors() {
+  while (A.length < S.cur + 24) A.push(genAnchor(A.length));
+}
+
+function reset(seed) {
+  worldSeed = (seed === undefined || seed === null) ? ((Math.random() * 1e9) | 0) : (seed | 0);
+  A = []; BOUNDS = [{ x: -1e9, th: themeOfAnchor(0) }];
+  A.push({ i: 0, x: 0, y: 0, mv: false, amp: 0, w: 0, ph: 0, pop: 0, vis: 9, bx: 0 });
+  for (var i = 1; i < 40; i++) A.push(genAnchor(i));
+  S.state = 'play'; S.time = 0; S.dist = 0; S.score = 0;
+  S.combo = 0; S.maxCombo = 0; S.grabs = 0; S.cur = 0; S.hint = 0; S.deadAt = 0; S.perfect = 0;
+  P.x = 0; P.y = 290; P.vx = 320; P.vy = 0; P.a = A[0]; P.ropeLen = 290;
+  P.holding = false; P.ang = 0; P.holdT = 0;
+  camX = P.x - VW * 0.34; camY = P.y - viewH * 0.52; camTY = camY;
+  parts.length = 0; boards.length = 0; lastTheme = -1;
+  grabAnchor._last = undefined;
+}
+
+/* -- 判定与动作 ---------------------------------------------------------- */
+function comboMult(c) {
+  if (c >= 20) return 3; if (c >= 15) return 2.5; if (c >= 10) return 2;
+  if (c >= 6) return 1.5; if (c >= 3) return 1.2; return 1;
+}
+
+function grabAnchor(a, idx, d) {
+  P.a = a; S.cur = idx;
+  P.ropeLen = clamp(d, 250, 315);
+  if (d > P.ropeLen) {
+    var nx0 = (P.x - a.x) / d, ny0 = (P.y - a.y) / d;
+    P.x = a.x + nx0 * P.ropeLen; P.y = a.y + ny0 * P.ropeLen;
+  }
+  // 不再抹掉径向速度：绳还松着，人就继续往外飞，绳子自己绷紧（修「抓上发软」）
+  a.pop = 1;
+  S.grabs++;
+  var chained = (grabAnchor._last !== undefined && idx === grabAnchor._last + 1);
+  S.combo = chained ? S.combo + 1 : 1;
+  grabAnchor._last = idx;
+  if (S.combo > S.maxCombo) S.maxCombo = S.combo;
+  var mult = comboMult(S.combo);
+  S.score += 10 * mult;
+  if (d < 60) { S.score += 5 * mult; S.perfect++; }
+  Sfx.grab();
+  if (S.combo >= 3) Sfx.combo(S.combo);
+  burst(a.x, a.y, 10, '#ffe9b0');
+  ensureAnchors();
+}
+grabAnchor._last = undefined;
+
+/* 自由飞行时判定；挂在绳上摆过下一个锚点也判定（修 P1「擦着锚点过去」） */
+function tryGrab() {
+  for (var i = S.cur + 1; i <= S.cur + 3 && i < A.length; i++) {
+    var a = A[i];
+    var dx = P.x - a.x, dy = P.y - a.y;
+    var d = Math.sqrt(dx * dx + dy * dy);
+    if (d <= GRAB_R) { grabAnchor(a, i, d); return true; }
+  }
+  return false;
+}
+
+function doRelease() {
+  if (!P.a) return;
+  var a = P.a;
+  var dx = P.x - a.x, dy = P.y - a.y, L = Math.sqrt(dx * dx + dy * dy) || 1;
+  var tx = -dy / L, ty = dx / L;
+  var vt = P.vx * tx + P.vy * ty;
+  // 人离板飞出，板留在锚点上荡空
+  boards.push({ a: a, L: P.ropeLen, ang: Math.atan2(dx, dy), av: vt / P.ropeLen, t: 0 });
+  if (boards.length > 6) boards.shift();
+  P.a = null; P.holding = false;
+  Sfx.whoosh();
+}
+
+function die() {
+  if (S.state !== 'play') return;
+  S.state = 'dead';
+  S.deadAt = S.time;
+  P.a = null;
+  P.holding = false;
+  S.combo = 0;
+  grabAnchor._last = undefined;
+  Sfx.holdOff();
+  Sfx.fall();
+  if (S.dist > S.best) {
+    S.best = S.dist;
+    try { localStorage.setItem('dang_best', String(Math.round(S.best))); } catch (e) {}
+  }
+}
+
+function burst(x, y, n, col) {
+  for (var i = 0; i < n; i++) {
+    var a = Math.random() * 6.283, sp = 90 + Math.random() * 300;
+    parts.push({ x: x, y: y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 0.35 + Math.random() * 0.35, t: 0, col: col, r: 2 + Math.random() * 3 });
+  }
+}
+
+/* -- 每帧物理 ------------------------------------------------------------ */
+function step(dt) {
+  S.time += dt;
+
+  // 移动锚点
+  for (var i = Math.max(0, S.cur - 1); i < Math.min(A.length, S.cur + 6); i++) {
+    var an = A[i];
+    if (an.mv) an.x = an.bx + Math.sin(S.time * an.w + an.ph) * an.amp;
+    if (an.pop > 0) an.pop = Math.max(0, an.pop - dt * 3);
+  }
+
+  if (S.state === 'play') {
+    if (autopilot) autoThink();
+    var a = P.a;
+    if (a) {
+      P.vy += GRAV * dt;
+      if (P.holding) {
+        var dx = P.x - a.x, dy = P.y - a.y;
+        var L = Math.sqrt(dx * dx + dy * dy) || 1;
+        var tx = -dy / L, ty = dx / L;
+        var vt = P.vx * tx + P.vy * ty;
+        var ang = Math.atan2(dx, dy);           // 与竖直向下方向的夹角
+        var tooHigh = Math.abs(ang) > 1.34;
+        if (!tooHigh) {
+          var f = PUMP * clamp(1 - Math.abs(vt) / VMAX, 0, 1);
+          var sg = vt >= 0 ? 1 : -1;
+          P.vx += tx * sg * f * dt;
+          P.vy += ty * sg * f * dt;
+        }
+      }
+      var sp = Math.sqrt(P.vx * P.vx + P.vy * P.vy);
+      if (sp > VMAX) { P.vx *= VMAX / sp; P.vy *= VMAX / sp; }
+      P.x += P.vx * dt; P.y += P.vy * dt;
+      var ddx = P.x - a.x, ddy = P.y - a.y;
+      var dd = Math.sqrt(ddx * ddx + ddy * ddy) || 1;
+      if (dd > P.ropeLen) {
+        var nx = ddx / dd, ny = ddy / dd;
+        P.x = a.x + nx * P.ropeLen;
+        P.y = a.y + ny * P.ropeLen;
+        var vn = P.vx * nx + P.vy * ny;
+        if (vn > 0) { P.vx -= nx * vn; P.vy -= ny * vn; }
+      }
+      P.ang = Math.atan2(P.x - a.x, P.y - a.y);
+      tryGrab();                                 // 摆过去也算抓住（P1-01）
+    } else {
+      P.vy += GRAV * dt;
+      P.vx *= (1 - 0.06 * dt);
+      P.x += P.vx * dt; P.y += P.vy * dt;
+      tryGrab();
+      P.ang = Math.atan2(P.vx, -P.vy) * 0.35;
+    }
+
+    // 距离与得分（分档连击倍率 —— 策划 v1.0）
+    var gain = Math.max(0, P.vx) * dt / 100;
+    S.dist += gain;
+    var mult = comboMult(S.combo);
+    S.score += gain * mult;
+    if (P.a) S.hint += dt;
+
+    // 坐板残影/绳余摆（甩空后留在锚点上荡）
+    for (var q = boards.length - 1; q >= 0; q--) {
+      var bd = boards[q];
+      bd.t += dt;
+      bd.av += -(GRAV / bd.L) * Math.sin(bd.ang) * dt;
+      bd.av *= (1 - 0.35 * dt);
+      bd.ang += bd.av * dt;
+      if (bd.t > 2.6) boards.splice(q, 1);
+    }
+
+    // 摄像机
+    var txc = P.x - VW * 0.34;
+    camX = lerp(camX, txc, 1 - Math.pow(0.0008, dt));
+    camTY = P.y - viewH * 0.52;
+    camY = lerp(camY, camTY, 1 - Math.pow(0.02, dt));
+
+    // 死亡
+    if (P.y > A[S.cur].y + 900 || P.y > camY + viewH + 160) die();
+
+    // 场景切换音
+    var curTh = themeAt(P.x).cur;
+    if (curTh !== lastTheme) {
+      if (lastTheme !== -1) Sfx.transition();
+      lastTheme = curTh;
+    }
+  }
+
+  // 粒子
+  for (var k = parts.length - 1; k >= 0; k--) {
+    var p = parts[k];
+    p.t += dt;
+    if (p.t >= p.life) { parts.splice(k, 1); continue; }
+    p.vy += 900 * dt;
+    p.x += p.vx * dt; p.y += p.vy * dt;
+  }
+  if (S.state === 'play') {
+    if (camX > A[S.cur].x - 2000) { /* 防止镜头被甩飞 */ }
+  }
+}
+
+/* ------------------------------------------------------------- 自动驾驶（测试用） */
+var autopilot = false;
+function predictBest(target) {
+  var x = P.x, y = P.y, vx = P.vx, vy = P.vy, best = 1e9, bt = 0;
+  var h = 1 / 60;
+  for (var t = 0; t < 1.7; t += h) {
+    vy += GRAV * h;
+    x += vx * h; y += vy * h;
+    // 移动锚点：按它未来的位置算（否则自动驾驶会提前松手撞空）
+    var tx = target.x, ty = target.y;
+    if (target.mv) {
+      tx = target.bx + Math.sin((S.time + t) * target.w + target.ph) * target.amp;
+      ty = target.y;
+    }
+    var dx = x - tx, dy = y - ty;
+    var d = Math.sqrt(dx * dx + dy * dy);
+    if (d < best) { best = d; bt = t; }
+    if (y > P.y + 1200) break;
+  }
+  return { best: best, t: bt };
+}
+function autoThink() {
+  if (!P.a) return;
+  P.holding = true;
+  var tgt = A[S.cur + 1];
+  if (!tgt) return;
+  var sp = Math.sqrt(P.vx * P.vx + P.vy * P.vy);
+  if (sp < 300) return;
+  var pr = predictBest(tgt);
+  if (pr.best < GRAB_R * 0.82 && P.vx > 40) doRelease();
+}
+
+/* ------------------------------------------------------------------ 绘制  */
+function setView() {
+  ctx.setTransform(scaleK, 0, 0, scaleK, 0, 0);
+  ctx.globalAlpha = 1;
+}
+function toScreenX(x) { return x - camX; }
+function toScreenY(y) { return y - camY; }
+
+function drawSky(th) {
+  var p = PAL[th.cur];
+  var g = ctx.createLinearGradient(0, 0, 0, viewH);
+  for (var i = 0; i < p.sky.length; i++) g.addColorStop(p.sky[i][0], p.sky[i][1]);
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, VW, viewH);
+  if (th.blend > 0) {
+    var p2 = PAL[th.next];
+    var g2 = ctx.createLinearGradient(0, 0, 0, viewH);
+    for (var j = 0; j < p2.sky.length; j++) g2.addColorStop(p2.sky[j][0], p2.sky[j][1]);
+    ctx.globalAlpha = th.blend;
+    ctx.fillStyle = g2;
+    ctx.fillRect(0, 0, VW, viewH);
+    ctx.globalAlpha = 1;
+  }
+}
+
+/* 远景视差层 */
+function drawParallax(par, tile, fn) {
+  var off = camX * par;
+  var i0 = Math.floor((off - 300) / tile), i1 = Math.floor((off + VW + 300) / tile);
+  for (var i = i0; i <= i1; i++) {
+    ctx.save();
+    ctx.translate(i * tile - off, 0);
+    fn(i, tile);
+    ctx.restore();
+  }
+}
+
+function drawFarLayer(th) {
+  var p = PAL[th.cur];
+  ctx.fillStyle = p.far;
+  var horizon = viewH * 0.30 + (camY * 0.06);
+  drawParallax(0.18, 900, function (i, tile) {
+    var r = mulberry32(hash2(i, 3, 11));
+    ctx.beginPath();
+    ctx.moveTo(-40, horizon + 260);
+    var n = 5;
+    for (var k = 0; k <= n; k++) {
+      var x = -40 + (tile + 80) * k / n;
+      var hh = 120 + r() * 230;
+      ctx.lineTo(x, horizon + 260 - hh);
+    }
+    ctx.lineTo(tile + 40, horizon + 260);
+    ctx.closePath();
+    ctx.fill();
+  });
+}
+
+function drawNearLayer(th) {
+  var p = PAL[th.cur];
+  ctx.fillStyle = p.mid;
+  var base = viewH * 0.44 + (camY * 0.12);
+  drawParallax(0.34, 700, function (i, tile) {
+    var r = mulberry32(hash2(i, 5, 27));
+    var n = 4;
+    ctx.beginPath();
+    ctx.moveTo(-30, base + 340);
+    for (var k = 0; k <= n; k++) {
+      var x = -30 + (tile + 60) * k / n;
+      var hh = 90 + r() * 200;
+      ctx.lineTo(x, base + 340 - hh);
+    }
+    ctx.lineTo(tile + 30, base + 340);
+    ctx.closePath();
+    ctx.fill();
+  });
+}
+
+/* 装饰格：屋顶 / 树 */
+var CELL = 470;
+function drawMotes(cx, cy, theme) {
+  var seed = hash2(cx, cy, 123);
+  for (var i = 0; i < 3; i++) {
+    var r = mulberry32(seed + i * 977);
+    var bx = cx * CELL + r() * CELL;
+    var by = cy * CELL + r() * CELL;
+    var ph = r() * 6.283;
+    var x = bx + Math.sin(S.time * 0.7 + ph) * 40;
+    var y = by + Math.cos(S.time * 0.55 + ph * 1.7) * 36;
+    var sx = toScreenX(x), sy = toScreenY(y);
+    if (sx < -60 || sx > VW + 60 || sy < -60 || sy > viewH + 60) continue;
+    var pulse = 0.4 + 0.6 * Math.abs(Math.sin(S.time * 1.6 + ph));
+    var col = theme === 0 ? '255,190,120' : '255,233,138';
+    var g = ctx.createRadialGradient(sx, sy, 0, sx, sy, 16);
+    g.addColorStop(0, 'rgba(' + col + ',' + (0.34 * pulse).toFixed(2) + ')');
+    g.addColorStop(1, 'rgba(' + col + ',0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(sx, sy, 16, 0, 6.283); ctx.fill();
+    ctx.fillStyle = 'rgba(' + col + ',' + (0.7 * pulse).toFixed(2) + ')';
+    ctx.beginPath(); ctx.arc(sx, sy, 2, 0, 6.283); ctx.fill();
+  }
+}
+
+function drawCell(cx, cy) {
+  var r = mulberry32(hash2(cx, cy, 77));
+  var wx = cx * CELL + r() * 300;
+  var wy = cy * CELL + r() * 300;
+  var th = themeAt(wx);
+  var theme = th.cur;
+  var p = PAL[theme];
+  var roll = hash2(cx, cy, 55) & 255;
+  // 两套场景交界留空窗带，不硬切
+  var inBlend = th.blend > 0.12;
+  if (!inBlend) {
+    if (theme === 0) { if (roll < 190) drawHouse(wx, wy, r, p); }
+    else { if (roll < 165) drawTree(wx, wy, r, p); }
+  }
+  drawMotes(cx, cy, theme, inBlend);
+}
+
+function drawHouse(wx, wy, r, p) {
+  var sx = toScreenX(wx), sy = toScreenY(wy);
+  if (sx < -500 || sx > VW + 500 || sy < -600 || sy > viewH + 600) return;
+  var w = 260 + r() * 170;
+  var h = 170 + r() * 170;
+
+  ctx.save();
+  ctx.translate(sx, sy);
+  // 墙（剪影）
+  ctx.fillStyle = p.wallDark;
+  ctx.fillRect(-w / 2, 0, w, h);
+  ctx.fillStyle = p.wall;
+  ctx.fillRect(-w / 2, 0, w, h * 0.6);
+
+  // 马头墙（阶梯山墙）
+  var gable = 44 + r() * 26;
+  ctx.fillStyle = p.wall;
+  ctx.fillRect(-w / 2 - 12, -gable * 1.5, 12, h * 0.5 + gable * 1.5);
+  ctx.fillRect(w / 2, -gable * 1.5, 12, h * 0.5 + gable * 1.5);
+
+  // 青瓦屋顶
+  var rw = w * 0.68, rh = 66;
+  ctx.beginPath();
+  ctx.moveTo(-rw, -gable * 0.4);
+  ctx.lineTo(0, -gable * 0.4 - rh);
+  ctx.lineTo(rw, -gable * 0.4);
+  ctx.lineTo(rw - 24, -gable * 0.4 + 16);
+  ctx.lineTo(0, -gable * 0.4 - rh + 26);
+  ctx.lineTo(-rw + 24, -gable * 0.4 + 16);
+  ctx.closePath();
+  ctx.fillStyle = p.tile;
+  ctx.fill();
+  // 瓦垄
+  ctx.strokeStyle = p.tileHi;
+  ctx.globalAlpha = 0.5;
+  ctx.lineWidth = 2.5;
+  for (var k = -4; k <= 4; k++) {
+    var t = k / 4;
+    ctx.beginPath();
+    ctx.moveTo(t * rw * 0.94, -gable * 0.4 - rh * (1 - Math.abs(t)) + 5);
+    ctx.lineTo(t * (rw - 24) * 0.94, -gable * 0.4 + 14 - rh * 0.0);
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+
+  // 灯笼暖光
+  var nLamp = 1 + ((hash2(wx | 0, wy | 0, 9) & 1));
+  for (var li = 0; li < nLamp; li++) {
+    var lx = -rw * 0.5 + r() * rw;
+    var ly = -gable * 0.4 + 24;
+    var gg = ctx.createRadialGradient(lx, ly + 12, 2, lx, ly + 12, 78);
+    gg.addColorStop(0, 'rgba(255,150,80,0.30)');
+    gg.addColorStop(1, 'rgba(255,120,60,0)');
+    ctx.fillStyle = gg;
+    ctx.beginPath(); ctx.arc(lx, ly + 12, 78, 0, 6.283); ctx.fill();
+    ctx.fillStyle = 'rgba(60,20,10,0.9)';
+    ctx.fillRect(lx - 1, ly - 14, 2, 12);
+    ctx.fillStyle = p.lamp;
+    ctx.beginPath(); ctx.ellipse(lx, ly + 12, 11, 14, 0, 0, 6.283); ctx.fill();
+  }
+  // 窗（暖光格窗）
+  var wins = 2 + (hash2(wx | 0, wy | 0, 31) & 1);
+  for (var wi = 0; wi < wins; wi++) {
+    var wwx = -w / 2 + 46 + (w - 92) * wi / Math.max(1, wins - 1);
+    ctx.fillStyle = 'rgba(255,170,90,0.16)';
+    ctx.fillRect(wwx - 21, h * 0.18, 42, 50);
+    ctx.strokeStyle = 'rgba(255,170,90,0.35)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(wwx - 21, h * 0.18, 42, 50);
+  }
+  ctx.restore();
+}
+
+function drawTree(wx, wy, r, p) {
+  var sx = toScreenX(wx), sy = toScreenY(wy);
+  if (sx < -600 || sx > VW + 600 || sy < -700 || sy > viewH + 700) return;
+  var h = 380 + r() * 380;
+  ctx.save();
+  ctx.translate(sx, sy);
+  // 树干
+  ctx.fillStyle = '#0a1f1a';
+  ctx.beginPath();
+  ctx.moveTo(-20, 0); ctx.lineTo(-11, -h * 0.6);
+  ctx.lineTo(11, -h * 0.6); ctx.lineTo(20, 0);
+  ctx.closePath(); ctx.fill();
+  // 冠
+  var cols = [p.leaf1, p.leaf2, p.leaf3];
+  for (var i = 0; i < 5; i++) {
+    var rr = mulberry32(hash2(wx | 0, wy | 0, i));
+    var cx2 = (rr() - 0.5) * 190;
+    var cy2 = -h * 0.62 - rr() * 150;
+    var rad = 74 + rr() * 72;
+    ctx.fillStyle = cols[i % 3];
+    ctx.beginPath();
+    ctx.arc(cx2, cy2, rad, 0, 6.283);
+    ctx.fill();
+  }
+  // 藤蔓
+  ctx.strokeStyle = p.vine; ctx.lineWidth = 5; ctx.lineCap = 'round';
+  for (var v = 0; v < 2; v++) {
+    var vx = (r() - 0.5) * 150;
+    var len = 100 + r() * 170;
+    ctx.beginPath();
+    ctx.moveTo(vx, -h * 0.5);
+    ctx.quadraticCurveTo(vx + 40 * (r() - 0.5), -h * 0.5 + len * 0.5, vx + (r() - 0.5) * 60, -h * 0.5 + len);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawWorldDecor(th) {
+  var x0 = Math.floor(camX / CELL) - 1, x1 = Math.floor((camX + VW) / CELL) + 1;
+  var y0 = Math.floor(camY / CELL) - 1, y1 = Math.floor((camY + viewH) / CELL) + 1;
+  // 远层
+  drawFarLayer(th);
+  drawNearLayer(th);
+  // 中景格
+  for (var cy = y0; cy <= y1; cy++)
+    for (var cx = x0; cx <= x1; cx++)
+      drawCell(cx, cy);
+}
+
+/* 锚点（能挂两股绳的横梁 / 分叉树枝） */
+var HOOK = 82;       // 两个挂点到中轴的距离
+var BOARD_HALF = 54; // 坐板半宽（板宽 ≈ 肩宽 1.6 倍）
+var BOARD_TH = 13;   // 坐板厚
+
+function drawAnchor(a, isNext) {
+  var sx = toScreenX(a.x), sy = toScreenY(a.y);
+  if (sx < -300 || sx > VW + 300 || sy < -400 || sy > viewH + 400) return;
+  var th = themeAt(a.x);
+  var roof = th.cur === 0;
+  ctx.save();
+  ctx.translate(sx, sy);
+
+  if (isNext) {
+    var pulse = 0.5 + 0.5 * Math.sin(S.time * 4);
+    var g = ctx.createRadialGradient(0, 0, 4, 0, 0, 132);
+    g.addColorStop(0, 'rgba(255,225,160,' + (0.22 + pulse * 0.18) + ')');
+    g.addColorStop(1, 'rgba(255,210,140,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(0, 0, 132, 0, 6.283); ctx.fill();
+  }
+
+  if (roof) {
+    // 屋檐横梁
+    ctx.fillStyle = 'rgba(0,0,0,0.35)';
+    ctx.fillRect(-HOOK - 46, -8, (HOOK + 46) * 2, 18);
+    var bg = ctx.createLinearGradient(0, -20, 0, 4);
+    bg.addColorStop(0, '#6b6690');
+    bg.addColorStop(1, '#332d47');
+    ctx.fillStyle = bg;
+    ctx.fillRect(-HOOK - 46, -20, (HOOK + 46) * 2, 22);
+    ctx.fillStyle = 'rgba(255,230,190,0.22)';
+    ctx.fillRect(-HOOK - 46, -20, (HOOK + 46) * 2, 3);
+    // 瓦当收边
+    ctx.fillStyle = '#1a1730';
+    ctx.fillRect(-HOOK - 46, 2, 14, 10);
+    ctx.fillRect(HOOK + 32, 2, 14, 10);
+    // 两个挂环
+    ctx.strokeStyle = 'rgba(255,225,180,0.85)'; ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.arc(-HOOK, 6, 10, 0, 6.283); ctx.stroke();
+    ctx.beginPath(); ctx.arc(HOOK, 6, 10, 0, 6.283); ctx.stroke();
+    // 灯笼
+    var lg = ctx.createRadialGradient(HOOK + 34, 22, 2, HOOK + 34, 22, 62);
+    lg.addColorStop(0, 'rgba(255,140,70,0.55)');
+    lg.addColorStop(1, 'rgba(255,120,60,0)');
+    ctx.fillStyle = lg;
+    ctx.beginPath(); ctx.arc(HOOK + 34, 22, 62, 0, 6.283); ctx.fill();
+    ctx.strokeStyle = '#3a2a24'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(HOOK + 34, 8); ctx.lineTo(HOOK + 34, 16); ctx.stroke();
+    ctx.fillStyle = '#ff7a45';
+    ctx.beginPath(); ctx.ellipse(HOOK + 34, 30, 11, 14, 0, 0, 6.283); ctx.fill();
+    ctx.fillStyle = 'rgba(255,220,160,0.5)';
+    ctx.beginPath(); ctx.ellipse(HOOK + 31, 27, 4, 6, 0, 0, 6.283); ctx.fill();
+  } else {
+    // 横着挑出来的粗枝 + 两个藤结
+    ctx.strokeStyle = 'rgba(0,0,0,0.4)'; ctx.lineWidth = 26; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(-HOOK - 44, -14); ctx.quadraticCurveTo(0, 0, HOOK + 44, -12); ctx.stroke();
+    ctx.strokeStyle = '#25583f'; ctx.lineWidth = 20;
+    ctx.beginPath(); ctx.moveTo(-HOOK - 44, -18); ctx.quadraticCurveTo(0, -4, HOOK + 44, -16); ctx.stroke();
+    ctx.strokeStyle = 'rgba(150,220,170,0.28)'; ctx.lineWidth = 6;
+    ctx.beginPath(); ctx.moveTo(-HOOK - 40, -24); ctx.quadraticCurveTo(0, -10, HOOK + 40, -22); ctx.stroke();
+    // 藤结（比树枝亮，暗背景上才看得清）
+    for (var s = -1; s <= 1; s += 2) {
+      ctx.fillStyle = '#0e2a20';
+      ctx.beginPath(); ctx.arc(s * HOOK, 6, 15, 0, 6.283); ctx.fill();
+      ctx.fillStyle = '#63c08c';
+      ctx.beginPath(); ctx.arc(s * HOOK, 4, 11, 0, 6.283); ctx.fill();
+      ctx.fillStyle = '#9be8b6';
+      ctx.beginPath(); ctx.arc(s * HOOK - 3, 0, 4, 0, 6.283); ctx.fill();
+    }
+    // 垂下的两片叶子
+    ctx.fillStyle = '#1d5a41';
+    ctx.beginPath(); ctx.ellipse(-HOOK - 30, 12, 16, 6, 0.5, 0, 6.283); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(HOOK + 26, 6, 14, 5, -0.4, 0, 6.283); ctx.fill();
+  }
+  if (a.pop > 0) {
+    ctx.globalAlpha = a.pop;
+    ctx.strokeStyle = 'rgba(255,240,200,0.9)'; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.arc(0, 0, 24 + (1 - a.pop) * 76, 0, 6.283); ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+  ctx.restore();
+}
+
+/* 一副秋千：两根绳 + 坐板。ax,ay 锚点中心；px,py 坐板中心；br 坐板倾角 */
+function drawSwingPair(ax, ay, px, py, ropeLen, br, alpha) {
+  var cb = Math.cos(br), sb = Math.sin(br);
+  var lx = px - BOARD_HALF * cb, ly = py - BOARD_HALF * sb;
+  var rx = px + BOARD_HALF * cb, ry = py + BOARD_HALF * sb;
+  var dxa = px - ax, dya = py - ay;
+  var dist = Math.sqrt(dxa * dxa + dya * dya) || 1;
+  var slack = Math.max(0, ropeLen - dist);
+  var sag = 9 + slack * 0.65;
+  var th = themeAt(px);
+  var ropeCol = th.cur === 0 ? '#f6e3c0' : '#cfeeD4';
+  var dark = 'rgba(8,10,20,0.6)';
+
+  if (alpha !== undefined) ctx.globalAlpha = alpha;
+  ctx.lineCap = 'round';
+  for (var s = -1; s <= 1; s += 2) {
+    var hx = ax + s * HOOK, hy = ay + 6;
+    var bx = s < 0 ? lx : rx, by = s < 0 ? ly : ry;
+    var mx = (hx + bx) / 2 + (py - ay) / dist * sag * 0.12;
+    var my = (hy + by) / 2 + sag;
+    ctx.strokeStyle = dark; ctx.lineWidth = 9;
+    ctx.beginPath(); ctx.moveTo(hx, hy); ctx.quadraticCurveTo(mx, my, bx, by); ctx.stroke();
+    ctx.strokeStyle = ropeCol; ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.moveTo(hx, hy); ctx.quadraticCurveTo(mx, my, bx, by); ctx.stroke();
+  }
+  // 坐板：(px,py) 为板面中线
+  ctx.save();
+  ctx.translate(px, py);
+  ctx.rotate(br);
+  ctx.fillStyle = 'rgba(0,0,0,0.45)';
+  ctx.fillRect(-BOARD_HALF - 2, 3, BOARD_HALF * 2 + 4, BOARD_TH + 5);
+  var wg = ctx.createLinearGradient(0, 0, 0, BOARD_TH);
+  wg.addColorStop(0, th.cur === 0 ? '#d7a97a' : '#c09a70');
+  wg.addColorStop(0.55, th.cur === 0 ? '#a87c4e' : '#8d7350');
+  wg.addColorStop(1, th.cur === 0 ? '#6b462a' : '#57402a');
+  ctx.fillStyle = wg;
+  ctx.fillRect(-BOARD_HALF, 0, BOARD_HALF * 2, BOARD_TH);
+  // 板面高光
+  ctx.strokeStyle = 'rgba(255,226,182,0.5)'; ctx.lineWidth = 2.5;
+  ctx.beginPath(); ctx.moveTo(-BOARD_HALF + 3, 1.5); ctx.lineTo(BOARD_HALF - 3, 1.5); ctx.stroke();
+  // 木纹
+  ctx.strokeStyle = 'rgba(58,36,18,0.35)'; ctx.lineWidth = 1.8;
+  for (var k = -1; k <= 1; k++) {
+    ctx.beginPath(); ctx.moveTo(-BOARD_HALF + 8, 5 + k * 3.4); ctx.lineTo(BOARD_HALF - 8, 5 + k * 3.4); ctx.stroke();
+  }
+  // 两头绳结（绳子从这两个点引出）
+  ctx.fillStyle = '#f0dab4';
+  ctx.beginPath(); ctx.arc(-BOARD_HALF + 3, 5, 6, 0, 6.283); ctx.fill();
+  ctx.beginPath(); ctx.arc(BOARD_HALF - 3, 5, 6, 0, 6.283); ctx.fill();
+  ctx.fillStyle = 'rgba(90,60,30,0.45)';
+  ctx.beginPath(); ctx.arc(-BOARD_HALF + 3, 5, 2.4, 0, 6.283); ctx.fill();
+  ctx.beginPath(); ctx.arc(BOARD_HALF - 3, 5, 2.4, 0, 6.283); ctx.fill();
+  ctx.restore();
+  if (alpha !== undefined) ctx.globalAlpha = 1;
+}
+
+/* 绳子 + 坐板 */
+function drawRope() {
+  // 甩空后留在锚点上的板
+  for (var i = 0; i < boards.length; i++) {
+    var b = boards[i];
+    var bx = b.a.x + Math.sin(b.ang) * b.L;
+    var by = b.a.y + Math.cos(b.ang) * b.L;
+    var fade = clamp(1 - (b.t - 1.8) / 0.8, 0, 1);
+    drawSwingPair(toScreenX(b.a.x), toScreenY(b.a.y), toScreenX(bx), toScreenY(by), b.L, b.ang * 0.55 + b.av * 0.04, fade * 0.5);
+  }
+  if (!P.a) return;
+  var br = boardTilt();
+  drawSwingPair(toScreenX(P.a.x), toScreenY(P.a.y), toScreenX(P.x), toScreenY(P.y), P.ropeLen, br);
+}
+
+/* 坐板倾角：跟摆角走；加力时略前倾，松手瞬间带一点惯性 */
+function boardTilt() {
+  var base = 0;
+  if (P.a) {
+    base = P.ang * 0.42;
+    base += P.holding ? 0.05 : -0.04;
+    base += clamp(P.vy * 0.00012, -0.06, 0.06);
+  } else {
+    base = clamp(Math.atan2(P.vx, -P.vy) * 0.18, -0.4, 0.4);
+  }
+  return clamp(base, -0.5, 0.5);
+}
+
+/* 小人（坐姿：屁股在板上，腿在板前垂下，双手向上抓绳） */
+var SKIN = '#f2c9a0', SUIT = '#f4e8d2', SUIT_DARK = '#20233a', OUTLINE = '#0b0e1a';
+
+function limb(pts, w, col) {
+  ctx.strokeStyle = col; ctx.lineWidth = w; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]);
+  for (var i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+  ctx.stroke();
+}
+
+/* 手抓绳：按绳子的实际走向算出两只手的位置（世界坐标 → 人自己的局部坐标） */
+function handLocal(br) {
+  if (!P.a) return null;
+  var cb = Math.cos(br), sb = Math.sin(br);
+  var out = [];
+  for (var s = -1; s <= 1; s += 2) {
+    var ex = P.x + s * BOARD_HALF * cb, ey = P.y + s * BOARD_HALF * sb;
+    var hx = P.a.x + s * HOOK, hy = P.a.y + 6;
+    var dx = hx - ex, dy = hy - ey, dl = Math.sqrt(dx * dx + dy * dy) || 1;
+    var len = 40;                    // 手沿绳往上抓多远
+    var wx = ex + dx / dl * len, wy = ey + dy / dl * len;
+    // 转到人的局部坐标：先相对板心，再反向转 br*0.5，再除以人物缩放
+    var rx = wx - P.x, ry = wy - P.y;
+    var ca = Math.cos(-br * 0.5), sa = Math.sin(-br * 0.5);
+    out.push([(rx * ca - ry * sa) / 1.3, (rx * sa + ry * ca) / 1.3]);
+  }
+  return { far: out[0], near: out[1] };
+}
+
+function drawSeatedFigure(br, flying) {
+  var sp = Math.sqrt(P.vx * P.vx + P.vy * P.vy);
+  var sw = clamp(sp / 900, 0, 1);
+  var swing = Math.sin(S.time * 6);
+  var hands = flying ? null : handLocal(br);
+
+  // 局部坐标：原点＝坐板面中心，+x 朝前，+y 朝下
+  var HW = BOARD_HALF - 9;          // 手抓绳的位置
+  var hip = [0, 0], sh = [3, -31];
+  var farArm, nearArm, farLeg, nearLeg;
+  if (flying) {
+    farArm = [sh, [-18, -18], [-26, 4]];
+    nearArm = [sh, [20, -16], [30, 2]];
+    farLeg = [hip, [-12, 20], [-18, 42]];
+    nearLeg = [hip, [16, 18], [20, 40]];
+  } else {
+    // 两只手向上抓着左右两根绳（绳子就挂在板两头）
+    farArm = [sh, [-26, -31], hands ? hands.far : [-HW, -32]];
+    nearArm = [sh, [27, -31], hands ? hands.near : [HW, -32]];
+    // 大腿往前伸、小腿垂下，随摆幅轻轻前后晃
+    farLeg = [hip, [24, 9], [30, 40 + swing * 2.5]];
+    nearLeg = [hip, [28, 11], [35, 44 - swing * 2.5]];
+  }
+
+  // 1) 深色剪影（压在任何背景上都有形）
+  limb([hip, sh], 24, OUTLINE);
+  limb(farArm, 14, OUTLINE); limb(nearArm, 14, OUTLINE);
+  limb(farLeg, 17, OUTLINE); limb(nearLeg, 17, OUTLINE);
+  ctx.fillStyle = OUTLINE;
+  ctx.beginPath(); ctx.arc(4, -50, 15, 0, 6.283); ctx.fill();
+
+  // 2) 远侧肢体（暗一档）
+  limb(farArm, 8, '#2a2f4a');
+  limb(farLeg, 11, '#262b43');
+  // 3) 躯干
+  limb([hip, sh], 17, '#20233a');
+  ctx.strokeStyle = 'rgba(120,132,180,0.35)'; ctx.lineWidth = 3; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(-4, -6); ctx.lineTo(-2, -26); ctx.stroke();
+  // 4) 近侧肢体
+  limb(nearArm, 8, '#3d4463');
+  limb(nearLeg, 11, '#39405e');
+  // 鞋
+  ctx.fillStyle = '#101322';
+  var fn = flying ? [20, 40] : [35, 44 - swing * 2.5];
+  var ff = flying ? [-18, 42] : [30, 40 + swing * 2.5];
+  ctx.beginPath(); ctx.ellipse(ff[0], ff[1], 7.5, 5, 0.2, 0, 6.283); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(fn[0], fn[1], 8, 5.4, 0.25, 0, 6.283); ctx.fill();
+  // 手（抓住绳子的位置）
+  ctx.fillStyle = '#e9c39b';
+  var hn = flying ? [30, 2] : nearArm[2];
+  var hf = flying ? [-26, 4] : farArm[2];
+  ctx.beginPath(); ctx.arc(hf[0], hf[1], 4.6, 0, 6.283); ctx.fill();
+  ctx.beginPath(); ctx.arc(hn[0], hn[1], 4.8, 0, 6.283); ctx.fill();
+  // 5) 围巾
+  ctx.save();
+  ctx.strokeStyle = '#e8503a'; ctx.lineWidth = 6; ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(1, -33);
+  ctx.quadraticCurveTo(-20 - 14 * sw, -30 + 7 * Math.sin(S.time * 9), -46 - 26 * sw, -14 + 10 * Math.sin(S.time * 7 + 1));
+  ctx.stroke();
+  ctx.restore();
+  // 6) 头（侧脸朝前，后脑深色头发）
+  ctx.fillStyle = '#e9c39b';
+  ctx.beginPath(); ctx.arc(4, -50, 11.5, 0, 6.283); ctx.fill();
+  ctx.fillStyle = '#1b1d30';
+  ctx.beginPath(); ctx.arc(2, -52, 11.5, 1.35, 6.0); ctx.fill();
+  ctx.beginPath(); ctx.arc(-2, -55, 9, 0, 6.283); ctx.fill();
+  ctx.fillStyle = 'rgba(255,246,226,0.55)';
+  ctx.beginPath(); ctx.arc(9, -53, 4.2, 0, 6.283); ctx.fill();
+}
+
+function drawPlayer() {
+  var p = P;
+  var sx = toScreenX(p.x), sy = toScreenY(p.y);
+  if (sx < -220 || sx > VW + 220 || sy < -260 || sy > viewH + 260) return;
+  ctx.save();
+  ctx.translate(sx, sy);
+
+  // 暗晕：让角色在复杂背景上也能看清
+  var halo = ctx.createRadialGradient(0, -22, 10, 0, -22, 110);
+  halo.addColorStop(0, 'rgba(6,10,18,0.30)');
+  halo.addColorStop(1, 'rgba(6,10,18,0)');
+  ctx.fillStyle = halo;
+  ctx.beginPath(); ctx.arc(0, -22, 110, 0, 6.283); ctx.fill();
+
+  // (px,py) 就是坐板中心，人跟着板倾（人比板少倾一点，坐着才自然）
+  var br = boardTilt();
+  ctx.rotate(br * 0.5);
+  ctx.translate(0, -2);            // 屁股正好压在板面上
+  ctx.scale(1.3, 1.3);
+  drawSeatedFigure(br, !p.a);
+  ctx.restore();
+
+  // 加力提示环
+  if (p.a && p.holding) {
+    var r = 56 + Math.sin(S.time * 18) * 4;
+    ctx.strokeStyle = 'rgba(255,214,140,0.45)';
+    ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.arc(sx, sy + 14, r, 0, 6.283); ctx.stroke();
+  }
+}
+
+function drawParticles() {
+  for (var i = 0; i < parts.length; i++) {
+    var p = parts[i];
+    var k = 1 - p.t / p.life;
+    ctx.globalAlpha = k;
+    ctx.fillStyle = p.col;
+    ctx.beginPath();
+    ctx.arc(toScreenX(p.x), toScreenY(p.y), p.r * k, 0, 6.283);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+/* HUD */
+function fontSpec(px, weight) { return (weight || 600) + ' ' + px + 'px -apple-system,"PingFang SC","Noto Sans CJK SC","Microsoft YaHei",sans-serif'; }
+
+function drawHUD() {
+  ctx.save();
+  ctx.setTransform(scaleK, 0, 0, scaleK, 0, 0);
+  var pad = 42;
+  var top = safeTopL + 22;
+  var playing = S.state === 'play';
+  // 距离
+  if (playing) {
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(255,255,255,0.94)';
+    ctx.font = fontSpec(96, 800);
+    ctx.fillText(Math.floor(S.dist) + ' m', VW / 2, top + 84);
+    ctx.font = fontSpec(26, 500);
+    ctx.fillStyle = 'rgba(255,255,255,0.52)';
+    ctx.fillText('距离', VW / 2, top + 122);
+
+    // 分数
+    ctx.textAlign = 'left';
+    ctx.font = fontSpec(34, 600);
+    ctx.fillStyle = 'rgba(255,255,255,0.82)';
+    ctx.fillText('得分 ' + Math.floor(S.score), pad, top + 34);
+    ctx.font = fontSpec(26, 500);
+    ctx.fillStyle = 'rgba(255,255,255,0.45)';
+    ctx.fillText('最佳 ' + Math.floor(S.best) + ' m', pad, top + 72);
+
+    // 连击
+    if (S.combo >= 2) {
+      var ms = comboMult(S.combo);
+      ctx.textAlign = 'right';
+      ctx.font = fontSpec(58, 800);
+      ctx.fillStyle = ms >= 2 ? '#ffd45e' : 'rgba(255,255,255,0.88)';
+      ctx.fillText('x' + S.combo, VW - pad, top + 40);
+      ctx.font = fontSpec(24, 500);
+      ctx.fillStyle = 'rgba(255,255,255,0.48)';
+      ctx.fillText('连抓 · 得分 x' + ms.toFixed(1), VW - pad, top + 76);
+    }
+  }
+
+  // 静音键（视觉直径 60，热区 122 ≥ 44 逻辑像素）
+  var mx = VW - pad - 30, my = viewH - safeBotL - 86;
+  ctx.beginPath();
+  ctx.arc(mx, my, 30, 0, 6.283);
+  ctx.fillStyle = 'rgba(255,255,255,0.10)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(mx, my, 30, 0, 6.283); ctx.stroke();
+  ctx.fillStyle = 'rgba(255,255,255,0.78)';
+  ctx.textAlign = 'center';
+  ctx.font = fontSpec(28, 500);
+  ctx.fillText(Sfx.isMuted() ? '🔇' : '🔊', mx, my + 10);
+
+  // 开局提示
+  if (S.state === 'play' && S.dist < 12) {
+    ctx.textAlign = 'center';
+    ctx.font = fontSpec(34, 500);
+    ctx.globalAlpha = 0.6 + 0.3 * Math.sin(S.time * 3);
+    ctx.fillStyle = '#fff';
+    ctx.fillText('按住加力 · 松手甩出', VW / 2, viewH - safeBotL - 210);
+    ctx.globalAlpha = 1;
+  }
+  ctx.restore();
+}
+
+function drawTitle() {
+  ctx.save();
+  ctx.setTransform(scaleK, 0, 0, scaleK, 0, 0);
+  ctx.fillStyle = 'rgba(6,8,16,0.62)';
+  ctx.fillRect(0, 0, VW, viewH);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#fff6e6';
+  ctx.font = fontSpec(118, 800);
+  ctx.fillText('荡', VW / 2, viewH * 0.36);
+  ctx.font = fontSpec(46, 700);
+  ctx.fillStyle = 'rgba(255,240,220,0.9)';
+  ctx.fillText('屋顶与森林', VW / 2, viewH * 0.36 + 70);
+  ctx.font = fontSpec(32, 500);
+  ctx.fillStyle = 'rgba(255,255,255,0.55)';
+  ctx.fillText('按住加力　松手甩出　抓住下一个锚点', VW / 2, viewH * 0.36 + 160);
+  ctx.globalAlpha = 0.72 + 0.28 * Math.sin(S.time * 3);
+  ctx.font = fontSpec(38, 600);
+  ctx.fillStyle = '#ffd98a';
+  ctx.fillText('点击开始', VW / 2, viewH * 0.72);
+  ctx.globalAlpha = 1;
+  ctx.restore();
+}
+
+function drawDead() {
+  ctx.save();
+  ctx.setTransform(scaleK, 0, 0, scaleK, 0, 0);
+  ctx.fillStyle = 'rgba(6,8,16,0.66)';
+  ctx.fillRect(0, 0, VW, viewH);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = 'rgba(255,255,255,0.92)';
+  ctx.font = fontSpec(66, 800);
+  ctx.fillText('坠落了', VW / 2, viewH * 0.34);
+  ctx.font = fontSpec(112, 800);
+  ctx.fillStyle = '#ffd98a';
+  ctx.fillText(Math.floor(S.dist) + ' m', VW / 2, viewH * 0.34 + 120);
+  ctx.font = fontSpec(34, 500);
+  ctx.fillStyle = 'rgba(255,255,255,0.6)';
+  ctx.fillText('得分 ' + Math.floor(S.score) + '　最高连抓 x' + S.maxCombo, VW / 2, viewH * 0.34 + 180);
+  ctx.fillText('最佳 ' + Math.floor(S.best) + ' m', VW / 2, viewH * 0.34 + 234);
+  if (S.time - S.deadAt > 0.5) {
+    ctx.globalAlpha = 0.55 + 0.4 * Math.sin(S.time * 3);
+    ctx.font = fontSpec(38, 600);
+    ctx.fillStyle = '#ffd98a';
+    ctx.fillText('点击重来', VW / 2, viewH * 0.74);
+    ctx.globalAlpha = 1;
+  }
+  ctx.restore();
+}
+
+function render() {
+  setView();
+  var th = themeAt(P.x);
+  drawSky(th);
+  drawWorldDecor(th);
+  // 锚点（远的先画）；雾里只看得到 vis 个
+  var vis = SEGS[segOf(S.cur)].vis;
+  var i0 = Math.max(0, S.cur - 2), i1 = Math.min(A.length - 1, S.cur + 6);
+  for (var i = i1; i >= i0; i--) {
+    var rel = i - S.cur;
+    var al = 1;
+    if (rel > vis) continue;
+    if (rel === vis) al = 0.4;
+    else if (rel === vis - 1 && vis <= 3) al = 0.78;
+    ctx.globalAlpha = al;
+    drawAnchor(A[i], i === S.cur + 1);
+    ctx.globalAlpha = 1;
+  }
+  drawRope();
+  drawPlayer();
+  drawParticles();
+  drawHUD();
+  if (S.state === 'title') drawTitle();
+  if (S.state === 'dead') drawDead();
+}
+
+/* ------------------------------------------------------------------ 输入  */
+function muteRectHit(x, y) {
+  var k = cssW / VW;
+  var mx = (VW - 42 - 30) * k;
+  var my = (viewH - safeBotL - 86) * k;
+  var r = 61 * k;                       // 热区
+  return (x - mx) * (x - mx) + (y - my) * (y - my) < r * r;
+}
+
+function onDown(e) {
+  if (e && e.clientX !== undefined && muteRectHit(e.clientX, e.clientY)) {
+    Sfx.toggle();
+    return;
+  }
+  if (S.state === 'title') { reset(); Sfx.init(); return; }
+  if (S.state === 'dead') {
+    if (S.time - S.deadAt > 0.45) reset();
+    return;
+  }
+  P.holding = true;
+  Sfx.init();
+  Sfx.holdOn();
+}
+function onUp() {
+  if (S.state !== 'play') { P.holding = false; Sfx.holdOff(); return; }
+  if (P.a && P.holding) doRelease();
+  P.holding = false;
+  Sfx.holdOff();
+}
+cv.addEventListener('pointerdown', function (e) { e.preventDefault(); onDown(e); });
+window.addEventListener('pointerup', function (e) { onUp(); });
+window.addEventListener('pointercancel', function () { onUp(); });
+window.addEventListener('keydown', function (e) {
+  if (e.code === 'Space' || e.key === ' ') { e.preventDefault(); if (!e.repeat) onDown(null); }
+});
+window.addEventListener('keyup', function (e) {
+  if (e.code === 'Space' || e.key === ' ') { e.preventDefault(); onUp(); }
+});
+
+/* ------------------------------------------------------------------ 主循环 */
+var last = 0, acc = 0;
+var __err = null;
+function frame(now) {
+  if (!last) last = now;
+  var dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  acc += dt;
+  var guard = 0;
+  if (!window.__freeze) {
+    while (acc >= DT && guard++ < 8) { step(DT); acc -= DT; }
+  } else { acc = 0; }
+  try { render(); } catch (e) { if (!__err) { __err = (e && e.stack) || String(e); window.__err = __err; } }
+  requestAnimationFrame(frame);
+}
+reset();
+S.state = 'title';
+requestAnimationFrame(frame);
+
+/* ------------------------------------------------------- 自检 / 调试接口 */
+window.__game = { S: S, P: P, A: A, reset: reset, step: step, themeAt: themeAt,
+  cam: function () { return { x: camX, y: camY, viewH: viewH, scaleK: scaleK }; } };
+window.__reach = reachMax;
+window.__anchors = function () { return A; };
+window.__bounds = function () { return BOUNDS.slice(); };
+// 无解扫描：逐锚检查「从上一个锚点最大摆幅松手是否能碰到」
+window.__scan = function (seeds) {
+  var bad = [], total = 0;
+  for (var s = 1; s <= (seeds || 20); s++) {
+    reset(1000 + s * 7919);
+    for (var i = 0; i < A.length - 1; i++) {
+      var a = A[i], b = A[i + 1];
+      var dy = b.y - a.y, gx = b.x - a.x;
+      var cap = reachMax(dy) - (a.mv ? a.amp : 0) - (b.mv ? b.amp : 0);
+      total++;
+      if (gx > cap + 1) bad.push({ seed: s, i: i, gx: Math.round(gx), dy: Math.round(dy), cap: Math.round(cap) });
+    }
+  }
+  return { total: total, bad: bad.length, worst: bad.slice(0, 6) };
+};
+window.__sim = function (sec, seed) {
+  reset(seed);
+  autopilot = true;
+  var n = Math.round(sec / DT), t = 0, lastGrabT = 0, stuck = 0;
+  for (var i = 0; i < n; i++) {
+    var g0 = S.grabs;
+    step(DT); t += DT;
+    if (S.grabs !== g0) lastGrabT = t;
+    if (S.state !== 'play') break;
+    if (t - lastGrabT > 9) { stuck = 1; break; }
+  }
+  autopilot = false;
+  return {
+    state: S.state, t: +t.toFixed(2), dist: Math.floor(S.dist), score: Math.floor(S.score),
+    grabs: S.grabs, maxCombo: S.maxCombo, stuck: stuck,
+    x: Math.round(P.x), y: Math.round(P.y), cur: S.cur,
+    gapNext: A[S.cur + 1] ? Math.round(Math.sqrt(Math.pow(A[S.cur + 1].x - A[S.cur].x, 2) + Math.pow(A[S.cur + 1].y - A[S.cur].y, 2))) : -1
+  };
+};
+window.__autoPlay = function (on) { autopilot = !!on; };
+})();
+</script>
+</body>
+</html>
