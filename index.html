@@ -15,8 +15,13 @@
 <canvas id="c"></canvas>
 <script>
 /* =========================================================================
-   荡 · 屋顶与森林   v0.1 可玩原型
-   单指跑酷：按住＝加力摆动，松手＝沿切线甩出，靠磁吸抓住下一个锚点。
+   荡 · 屋顶与森林   v0.3
+   v0.2 基础：单指跑酷，按住＝加力摆动，松手＝沿切线甩出，磁吸抓下一个锚点。
+   v0.3 新增：
+     1) 空中按住＝俯冲（收腿下压，重力 ×2.2、不吃横向阻力）→ 飞过头之后
+        可以主动压下来，把「擦着上方过去」这种必死变成可救。
+     2) 俯冲抓：俯冲中抓到锚点额外加分 + 金色爆点 + 屏闪。
+     3) 坠落爽感：镜头跟人下坠、震屏、面板延迟淡入，并显示「最近差多少 px」。
    全部画面由 Canvas 2D 代码绘制，不用任何外部图片 / 字体 / 音频文件。
    ========================================================================= */
 (function () {
@@ -148,6 +153,28 @@ var Sfx = (function () {
     var g = ac.createGain(); env(g, t, 0.2, 0.66);
     o.connect(lp); lp.connect(g); g.connect(master); o.start(t); o.stop(t + 0.68);
   }
+  function dive() {
+    if (!ac || muted) return;
+    var t = ac.currentTime;
+    var src = ac.createBufferSource(); src.buffer = noise;
+    var bp = ac.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = 1.1;
+    bp.frequency.setValueAtTime(1900, t);
+    bp.frequency.exponentialRampToValueAtTime(380, t + 0.16);
+    var g = ac.createGain(); env(g, t, 0.16, 0.18);
+    src.connect(bp); bp.connect(g); g.connect(master);
+    src.start(t); src.stop(t + 0.2);
+  }
+  function diveHit() {
+    if (!ac || muted) return;
+    var t = ac.currentTime;
+    var pair = [659.25, 987.77];
+    for (var i = 0; i < 2; i++) {
+      var o = ac.createOscillator(); o.type = 'triangle';
+      o.frequency.setValueAtTime(pair[i], t + i * 0.05);
+      var g = ac.createGain(); env(g, t + i * 0.05, 0.14, 0.2);
+      o.connect(g); g.connect(master); o.start(t + i * 0.05); o.stop(t + i * 0.05 + 0.22);
+    }
+  }
   // 加力层：按住时垫一层低频风声，松开淡出
   var holdOsc = null, holdG = null, holdNoise = null;
   function holdOn() {
@@ -190,7 +217,7 @@ var Sfx = (function () {
   window.addEventListener('pointerdown', function () { init(); resume(); }, { once: false });
   return {
     init: init, whoosh: whoosh, grab: grab, combo: combo, fall: fall,
-    holdOn: holdOn, holdOff: holdOff, transition: transition,
+    holdOn: holdOn, holdOff: holdOff, transition: transition, dive: dive, diveHit: diveHit,
     toggle: function () { muted = !muted; if (master) master.gain.value = muted ? 0 : 0.55; return muted; },
     isMuted: function () { return muted; }
   };
@@ -202,6 +229,10 @@ var PUMP = 3100;
 var VMAX = 1520;
 var GRAB_R = 155;      // 磁吸半径（实测：122 时松手窗口只有 13°，太苛刻；155 时 25–60°）
 var MIN_ROPE = 175, MAX_ROPE = 330;
+var DIVE_MUL = 2.2;        // 空中俯冲：重力倍率
+var DIVE_MIN_T = 0.10;     // 按住多久才算一次俯冲（防点一下误判）
+var DIVE_BONUS = 14;       // 俯冲抓额外分
+var DIVE_VMAX = 2450;      // 俯冲时的总速度上限
 var SEG = 3600;              // 主题段长度（世界 x）
 var DT = 1 / 120;
 
@@ -221,9 +252,10 @@ var PAL = [
 ];
 
 var A = [];                    // 锚点序列
-var S = { state: 'title', time: 0, dist: 0, score: 0, best: 0, combo: 0, maxCombo: 0, grabs: 0, cur: 0, deadAt: 0, hint: 0, perfect: 0 };
-var P = { x: 0, y: 253, vx: 0, vy: 0, a: null, ropeLen: 290, holding: false, ang: 0, holdT: 0 };
+var S = { state: 'title', time: 0, dist: 0, score: 0, best: 0, combo: 0, maxCombo: 0, grabs: 0, cur: 0, deadAt: 0, hint: 0, perfect: 0, dives: 0, nearGap: 1e9 };
+var P = { x: 0, y: 253, vx: 0, vy: 0, a: null, ropeLen: 290, holding: false, ang: 0, holdT: 0, dive: false, diveT: 0, airT: 0 };
 var camX = 0, camY = 0, camTY = 0;
+var shake = 0, flash = 0;
 var lastTheme = -1;
 var parts = [];
 var boards = [];               // 人甩出去后留在锚点上荡空的坐板
@@ -359,10 +391,13 @@ function reset(seed) {
   for (var i = 1; i < 40; i++) A.push(genAnchor(i));
   S.state = 'play'; S.time = 0; S.dist = 0; S.score = 0;
   S.combo = 0; S.maxCombo = 0; S.grabs = 0; S.cur = 0; S.hint = 0; S.deadAt = 0; S.perfect = 0;
+  S.dives = 0; S.nearGap = 1e9;
   P.x = 0; P.y = 290; P.vx = 320; P.vy = 0; P.a = A[0]; P.ropeLen = 290;
   P.holding = false; P.ang = 0; P.holdT = 0;
+  P.dive = false; P.diveT = 0; P.airT = 0;
   camX = P.x - VW * 0.34; camY = P.y - viewH * 0.52; camTY = camY;
   parts.length = 0; boards.length = 0; lastTheme = -1;
+  shake = 0; flash = 0.22;      // 重开时轻轻一亮，接上新一局
   grabAnchor._last = undefined;
 }
 
@@ -373,6 +408,7 @@ function comboMult(c) {
 }
 
 function grabAnchor(a, idx, d) {
+  var wasDive = P.dive && P.diveT >= DIVE_MIN_T;   // 俯冲中抓住
   P.a = a; S.cur = idx;
   P.ropeLen = clamp(d, 250, 315);
   if (d > P.ropeLen) {
@@ -389,6 +425,14 @@ function grabAnchor(a, idx, d) {
   var mult = comboMult(S.combo);
   S.score += 10 * mult;
   if (d < 60) { S.score += 5 * mult; S.perfect++; }
+  if (wasDive) {
+    S.score += DIVE_BONUS * mult;
+    S.dives++;
+    flash = Math.max(flash, 0.3);
+    burst(a.x, a.y, 16, '#ffd66e');
+    Sfx.diveHit();
+  }
+  P.dive = false; P.diveT = 0; P.airT = 0; S.nearGap = 1e9;
   Sfx.grab();
   if (S.combo >= 3) Sfx.combo(S.combo);
   burst(a.x, a.y, 10, '#ffe9b0');
@@ -417,6 +461,7 @@ function doRelease() {
   boards.push({ a: a, L: P.ropeLen, ang: Math.atan2(dx, dy), av: vt / P.ropeLen, t: 0 });
   if (boards.length > 6) boards.shift();
   P.a = null; P.holding = false;
+  P.dive = false; P.diveT = 0; P.airT = 0; S.nearGap = 1e9;
   Sfx.whoosh();
 }
 
@@ -426,7 +471,9 @@ function die() {
   S.deadAt = S.time;
   P.a = null;
   P.holding = false;
+  P.dive = false;
   S.combo = 0;
+  shake = 22;
   grabAnchor._last = undefined;
   Sfx.holdOff();
   Sfx.fall();
@@ -488,10 +535,25 @@ function step(dt) {
       P.ang = Math.atan2(P.x - a.x, P.y - a.y);
       tryGrab();                                 // 摆过去也算抓住（P1-01）
     } else {
+      P.airT += dt;
       P.vy += GRAV * dt;
-      P.vx *= (1 - 0.06 * dt);
+      if (P.dive) {
+        P.diveT += dt;
+        // 收腿下压：重力加倍，横向不吃空气阻力（用「快掉」换「不掉速」）
+        P.vy += GRAV * (DIVE_MUL - 1) * dt;
+      } else {
+        P.vx *= (1 - 0.06 * dt);
+      }
+      var spA = Math.sqrt(P.vx * P.vx + P.vy * P.vy);
+      if (spA > DIVE_VMAX) { P.vx *= DIVE_VMAX / spA; P.vy *= DIVE_VMAX / spA; }
       P.x += P.vx * dt; P.y += P.vy * dt;
-      tryGrab();
+      if (!tryGrab()) {
+        for (var gi = S.cur + 1; gi <= S.cur + 3 && gi < A.length; gi++) {
+          var gdx = P.x - A[gi].x, gdy = P.y - A[gi].y;
+          var gd = Math.sqrt(gdx * gdx + gdy * gdy);
+          if (gd < S.nearGap) S.nearGap = gd;
+        }
+      }
       P.ang = Math.atan2(P.vx, -P.vy) * 0.35;
     }
 
@@ -537,8 +599,18 @@ function step(dt) {
     p.vy += 900 * dt;
     p.x += p.vx * dt; p.y += p.vy * dt;
   }
-  if (S.state === 'play') {
-    if (camX > A[S.cur].x - 2000) { /* 防止镜头被甩飞 */ }
+
+  // 镜头冲击衰减
+  shake = Math.max(0, shake - dt * 42);
+  flash = Math.max(0, flash - dt * 1.7);
+
+  // 坠落：镜头跟着人往下看（雾里穿下去），不是原地切面板
+  if (S.state === 'dead' && S.time - S.deadAt < 1.8) {
+    P.vy += GRAV * dt;
+    P.vx *= (1 - 0.08 * dt);
+    P.x += P.vx * dt; P.y += P.vy * dt;
+    camTY = P.y - viewH * 0.52;
+    camY = lerp(camY, camTY, 1 - Math.pow(0.02, dt));
   }
 }
 
@@ -1022,11 +1094,19 @@ function drawSeatedFigure(br, flying) {
   var HW = BOARD_HALF - 9;          // 手抓绳的位置
   var hip = [0, 0], sh = [3, -31];
   var farArm, nearArm, farLeg, nearLeg;
+  var tucked = flying && P.dive && P.diveT > 0.02;   // 俯冲：抱膝
   if (flying) {
-    farArm = [sh, [-18, -18], [-26, 4]];
-    nearArm = [sh, [20, -16], [30, 2]];
-    farLeg = [hip, [-12, 20], [-18, 42]];
-    nearLeg = [hip, [16, 18], [20, 40]];
+    if (tucked) {
+      farArm = [sh, [-15, -15], [-9, 12]];
+      nearArm = [sh, [16, -13], [13, 14]];
+      farLeg = [hip, [-5, 14], [5, 24]];
+      nearLeg = [hip, [12, 12], [19, 25]];
+    } else {
+      farArm = [sh, [-18, -18], [-26, 4]];
+      nearArm = [sh, [20, -16], [30, 2]];
+      farLeg = [hip, [-12, 20], [-18, 42]];
+      nearLeg = [hip, [16, 18], [20, 40]];
+    }
   } else {
     // 两只手向上抓着左右两根绳（绳子就挂在板两头）
     farArm = [sh, [-26, -31], hands ? hands.far : [-HW, -32]];
@@ -1055,14 +1135,14 @@ function drawSeatedFigure(br, flying) {
   limb(nearLeg, 11, '#39405e');
   // 鞋
   ctx.fillStyle = '#101322';
-  var fn = flying ? [20, 40] : [35, 44 - swing * 2.5];
-  var ff = flying ? [-18, 42] : [30, 40 + swing * 2.5];
+  var fn = flying ? nearLeg[2] : [35, 44 - swing * 2.5];
+  var ff = flying ? farLeg[2] : [30, 40 + swing * 2.5];
   ctx.beginPath(); ctx.ellipse(ff[0], ff[1], 7.5, 5, 0.2, 0, 6.283); ctx.fill();
   ctx.beginPath(); ctx.ellipse(fn[0], fn[1], 8, 5.4, 0.25, 0, 6.283); ctx.fill();
-  // 手（抓住绳子的位置）
+  // 手（抓住绳子的位置 / 空中抱膝时收在膝前）
   ctx.fillStyle = '#e9c39b';
-  var hn = flying ? [30, 2] : nearArm[2];
-  var hf = flying ? [-26, 4] : farArm[2];
+  var hn = nearArm[2];
+  var hf = farArm[2];
   ctx.beginPath(); ctx.arc(hf[0], hf[1], 4.6, 0, 6.283); ctx.fill();
   ctx.beginPath(); ctx.arc(hn[0], hn[1], 4.8, 0, 6.283); ctx.fill();
   // 5) 围巾
@@ -1099,7 +1179,27 @@ function drawPlayer() {
 
   // (px,py) 就是坐板中心，人跟着板倾（人比板少倾一点，坐着才自然）
   var br = boardTilt();
-  ctx.rotate(br * 0.5);
+
+  // 俯冲拖尾（屏幕空间，不跟着人转）
+  if (!p.a && p.dive) {
+    var vlen = Math.sqrt(p.vx * p.vx + p.vy * p.vy) || 1;
+    var ux = -p.vx / vlen, uy = -p.vy / vlen;      // 反向速度＝拖尾方向
+    var len = clamp(vlen * 0.14, 30, 130) * clamp(p.diveT * 7, 0.35, 1);
+    var px2 = -uy, py2 = ux;
+    ctx.lineCap = 'round';
+    for (var si = 0; si < 5; si++) {
+      var off = (si - 2) * 17;
+      var jj = 0.5 + 0.5 * Math.abs(Math.sin(S.time * 11 + si * 1.9));
+      ctx.strokeStyle = 'rgba(198,228,255,' + (0.30 * jj).toFixed(3) + ')';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(px2 * off, -20 + py2 * off);
+      ctx.lineTo(px2 * off + ux * len * jj, -20 + py2 * off + uy * len * jj);
+      ctx.stroke();
+    }
+  }
+
+  ctx.rotate(br * 0.5 + (p.a ? 0 : clamp(p.vy / 3200, 0, 0.5)));
   ctx.translate(0, -2);            // 屁股正好压在板面上
   ctx.scale(1.3, 1.3);
   drawSeatedFigure(br, !p.a);
@@ -1182,13 +1282,17 @@ function drawHUD() {
   ctx.font = fontSpec(28, 500);
   ctx.fillText(Sfx.isMuted() ? '🔇' : '🔊', mx, my + 10);
 
-  // 开局提示
-  if (S.state === 'play' && S.dist < 12) {
+  // 开局提示（前三个锚点内讲清两个动作）
+  if (S.state === 'play' && S.grabs < 3) {
     ctx.textAlign = 'center';
     ctx.font = fontSpec(34, 500);
     ctx.globalAlpha = 0.6 + 0.3 * Math.sin(S.time * 3);
     ctx.fillStyle = '#fff';
-    ctx.fillText('按住加力 · 松手甩出', VW / 2, viewH - safeBotL - 210);
+    ctx.fillText('按住加力 · 松手甩出', VW / 2, viewH - safeBotL - 252);
+    ctx.font = fontSpec(27, 500);
+    ctx.globalAlpha *= 0.82;
+    ctx.fillStyle = 'rgba(200,228,255,0.95)';
+    ctx.fillText('飞出去后按住 = 俯冲压下去', VW / 2, viewH - safeBotL - 208);
     ctx.globalAlpha = 1;
   }
   ctx.restore();
@@ -1208,7 +1312,7 @@ function drawTitle() {
   ctx.fillText('屋顶与森林', VW / 2, viewH * 0.36 + 70);
   ctx.font = fontSpec(32, 500);
   ctx.fillStyle = 'rgba(255,255,255,0.55)';
-  ctx.fillText('按住加力　松手甩出　抓住下一个锚点', VW / 2, viewH * 0.36 + 160);
+  ctx.fillText('按住加力　松手甩出　空中按住俯冲', VW / 2, viewH * 0.36 + 160);
   ctx.globalAlpha = 0.72 + 0.28 * Math.sin(S.time * 3);
   ctx.font = fontSpec(38, 600);
   ctx.fillStyle = '#ffd98a';
@@ -1218,10 +1322,14 @@ function drawTitle() {
 }
 
 function drawDead() {
+  var dt = S.time - S.deadAt;
+  var ov = clamp((dt - 0.28) / 0.34, 0, 1);   // 先让人坠进雾里，面板再淡入
+  if (ov <= 0) return;
   ctx.save();
   ctx.setTransform(scaleK, 0, 0, scaleK, 0, 0);
-  ctx.fillStyle = 'rgba(6,8,16,0.66)';
+  ctx.fillStyle = 'rgba(6,8,16,' + (0.66 * ov).toFixed(3) + ')';
   ctx.fillRect(0, 0, VW, viewH);
+  ctx.globalAlpha = ov;
   ctx.textAlign = 'center';
   ctx.fillStyle = 'rgba(255,255,255,0.92)';
   ctx.font = fontSpec(66, 800);
@@ -1233,18 +1341,29 @@ function drawDead() {
   ctx.fillStyle = 'rgba(255,255,255,0.6)';
   ctx.fillText('得分 ' + Math.floor(S.score) + '　最高连抓 x' + S.maxCombo, VW / 2, viewH * 0.34 + 180);
   ctx.fillText('最佳 ' + Math.floor(S.best) + ' m', VW / 2, viewH * 0.34 + 234);
-  if (S.time - S.deadAt > 0.5) {
-    ctx.globalAlpha = 0.55 + 0.4 * Math.sin(S.time * 3);
+
+  // 差一点：这一把离锚点最近只差多少 / 俯冲抓了几次
+  var sub = [];
+  if (S.nearGap < 420) sub.push('最近差 ' + Math.round(S.nearGap) + ' px 就抓到了');
+  if (S.dives > 0) sub.push('俯冲抓 ' + S.dives + ' 次');
+  if (sub.length) {
+    ctx.font = fontSpec(29, 500);
+    ctx.fillStyle = 'rgba(255,214,140,0.82)';
+    ctx.fillText(sub.join('　·　'), VW / 2, viewH * 0.34 + 288);
+  }
+
+  if (dt > 0.75) {
+    ctx.globalAlpha = ov * (0.55 + 0.4 * Math.sin(S.time * 3));
     ctx.font = fontSpec(38, 600);
     ctx.fillStyle = '#ffd98a';
     ctx.fillText('点击重来', VW / 2, viewH * 0.74);
-    ctx.globalAlpha = 1;
   }
   ctx.restore();
 }
 
 function render() {
   setView();
+  if (shake > 0.05) ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake);
   var th = themeAt(P.x);
   drawSky(th);
   drawWorldDecor(th);
@@ -1264,6 +1383,13 @@ function render() {
   drawRope();
   drawPlayer();
   drawParticles();
+  if (flash > 0) {
+    ctx.save();
+    ctx.setTransform(scaleK, 0, 0, scaleK, 0, 0);
+    ctx.fillStyle = 'rgba(255,226,160,' + (flash * 0.32).toFixed(3) + ')';
+    ctx.fillRect(0, 0, VW, viewH);
+    ctx.restore();
+  }
   drawHUD();
   if (S.state === 'title') drawTitle();
   if (S.state === 'dead') drawDead();
@@ -1285,17 +1411,25 @@ function onDown(e) {
   }
   if (S.state === 'title') { reset(); Sfx.init(); return; }
   if (S.state === 'dead') {
-    if (S.time - S.deadAt > 0.45) reset();
+    if (S.time - S.deadAt > 0.7) reset();
     return;
   }
-  P.holding = true;
   Sfx.init();
-  Sfx.holdOn();
+  if (P.a) {
+    P.holding = true;
+    Sfx.holdOn();
+  } else {
+    // 空中按住＝俯冲；这一下按住会一直带到下一次抓绳，抓住就直接开始加力
+    P.holding = true;
+    P.dive = true; P.diveT = 0;
+    Sfx.dive();
+  }
 }
 function onUp() {
-  if (S.state !== 'play') { P.holding = false; Sfx.holdOff(); return; }
+  if (S.state !== 'play') { P.holding = false; P.dive = false; Sfx.holdOff(); return; }
   if (P.a && P.holding) doRelease();
   P.holding = false;
+  P.dive = false;
   Sfx.holdOff();
 }
 cv.addEventListener('pointerdown', function (e) { e.preventDefault(); onDown(e); });
@@ -1368,6 +1502,7 @@ window.__sim = function (sec, seed) {
   };
 };
 window.__autoPlay = function (on) { autopilot = !!on; };
+window.__fx = function () { return { shake: shake, flash: flash, nearGap: S.nearGap, boards: boards.length }; };
 })();
 </script>
 </body>
