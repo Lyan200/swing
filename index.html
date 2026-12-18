@@ -49,6 +49,10 @@
         并点明是不是远抓断的连击，按档给一句改进提示。
      E) 标题页「今日一局」：种子＝当天日期哈希，同一天布局固定；结算显示今日最远，
         存 dang_daily；最远段位存 dang_rank，标题页显示「最远到过：段名 · n 米」。
+   v0.6.2 修改（真机反馈：那根黄粗线条看不懂）：
+     松手弧重画成能读的仪表——淡整圈 + 白色可行带 + 金色甜区（细一圈、带外发光）+
+     甜区正中的朝外短箭头 + 跟着摆角走的白点（「你现在在这圈上的位置」）；
+     抓住锚点后 0.2 秒淡出。判定与分数一个数没动。
    全部画面由 Canvas 2D 代码绘制，不用任何外部图片 / 字体 / 音频文件。
    ========================================================================= */
 (function () {
@@ -592,6 +596,7 @@ function reset(seed, daily) {
   parts.length = 0; boards.length = 0; lastTheme = -1;
   shake = 0; flash = 0.22;      // 重开时轻轻一亮，接上新一局
   grabAnchor._last = undefined;
+  arcFade = 0; arcCache = null; arcFadeT = 0;   // 弧不要带着上一局的残影进来
 }
 
 /* -- 判定与动作 ---------------------------------------------------------- */
@@ -965,6 +970,10 @@ function autoThink() {
    落点离下一个锚点最近距离 ≤ GRAB_R 的 φ＝可行松手区间，≤ 0.6R＝甜区。
    弧随摆动实时收放，玩家能直接看见「现在松手就落在锚点上」。 */
 var arc = { has: false, sHas: false, lo: 0, hi: 0, sLo: 0, sHi: 0, th: 0, L: 0 };
+/* 弧的显示状态：抓住锚点后 0.2 秒淡出（不硬切），重新可用时 0.1 秒淡入。
+   淡出期间用最后一帧有效的几何继续画，所以是「慢慢消失」而不是「跳没了」。 */
+var arcFade = 0, arcFadeT = 0, arcCache = null;
+var ARC_FADE_OUT = 0.20, ARC_FADE_IN = 0.10;
 function flightNear(x0, y0, vx, vy, tgt) {
   var x = x0, y = y0, best = 1e9, h = 1 / 45;
   for (var t = 0; t < 1.5; t += h) {
@@ -978,9 +987,11 @@ function flightNear(x0, y0, vx, vy, tgt) {
   return best;
 }
 function computeArc() {
+  var adt = Math.max(0, Math.min(0.25, S.time - arcFadeT));
+  arcFadeT = S.time;
   arc.has = false; arc.sHas = false;
   var a = P.a, tgt = A[S.cur + 1];
-  if (!a || !tgt || S.state !== 'play') return;
+  if (!a || !tgt || S.state !== 'play') { arcFade = Math.max(0, arcFade - adt / ARC_FADE_OUT); return; }
   var dx = P.x - a.x, dy = P.y - a.y, L = Math.sqrt(dx * dx + dy * dy) || 1;
   var th = Math.atan2(dx, dy);
   var v = Math.sqrt(P.vx * P.vx + P.vy * P.vy);
@@ -1004,6 +1015,12 @@ function computeArc() {
   }
   arc.lo = lo; arc.hi = hi; arc.sLo = sLo; arc.sHi = sHi;
   arc.th = th; arc.L = L;
+  if (arc.has) {
+    arcFade = Math.min(1, arcFade + adt / ARC_FADE_IN);
+    arcCache = { lo: lo, hi: hi, sLo: sLo, sHi: sHi, sHas: arc.sHas, th: th, L: L, ax: a.x, ay: a.y };
+  } else {
+    arcFade = Math.max(0, arcFade - adt / ARC_FADE_OUT);
+  }
 }
 
 /* ------------------------------------------------------------------ 绘制  */
@@ -1612,42 +1629,86 @@ function drawParticles() {
   ctx.globalAlpha = 1;
 }
 
-/* A1 · 松手甜区弧：一圈半透明白弧 = 现在松手能抓到；中间更亮的一段 = 甜区 */
+/* 弧的半径与摆角用「这一刻」的真实值，不用缓存值：
+   弧半个计算周期才更新一次，直接拿缓存的半径画，圈会从小人身上飘开几十像素。 */
+function arcLive() {
+  var C = arcCache;
+  if (!C) return null;
+  var L = C.L, th = C.th;
+  if (P.a && P.a.x === C.ax && P.a.y === C.ay) {
+    var dx = P.x - C.ax, dy = P.y - C.ay;
+    var d = Math.sqrt(dx * dx + dy * dy);
+    if (d > 1) { L = d; th = Math.atan2(dx, dy); }
+  }
+  return { lo: C.lo, hi: C.hi, sLo: C.sLo, sHi: C.sHi, sHas: C.sHas, th: th, L: L, ax: C.ax, ay: C.ay };
+}
+
+/* A1 · 松手甜区弧（v0.6.2：把「黄条」改成看得懂的仪表）
+   整圈＝锚点为心、半径＝当前绳长；亮着的角区间＝现在松手就能落到下个锚点上，
+   金色那段＝甜区，正中一根朝外箭头＝往哪甩；弧外沿的白点＝你现在在这圈上的位置。
+   抓住锚点后 0.2 秒淡出。 */
 function drawArc() {
-  if (!P.a || !arc.has) return;
-  var cx = toScreenX(P.a.x), cy = toScreenY(P.a.y), L = arc.L;
-  // 人贴着锚点（刚抓住那几帧）半径会小于线宽，arc() 会因负半径抛错，直接不画
-  if (!(L > 30)) return;
-  var a0 = Math.PI / 2 - arc.hi, a1 = Math.PI / 2 - arc.lo;
-  ctx.save();
-  ctx.lineCap = 'round';
-  // 深色垫底：白天/亮天空背景下白弧才看得清
-  ctx.strokeStyle = 'rgba(8,12,22,0.28)';
-  ctx.lineWidth = 30;
-  ctx.beginPath(); ctx.arc(cx, cy, L, a0 - 0.03, a1 + 0.03); ctx.stroke();
-  ctx.strokeStyle = 'rgba(255,255,255,0.46)';
-  ctx.lineWidth = 22;
+  var C = arcLive();
+  if (!C || arcFade <= 0.01 || !(C.L > 34)) return;
+  var L = C.L, cx = toScreenX(C.ax), cy = toScreenY(C.ay);
+  var a0 = Math.PI / 2 - C.hi, a1 = Math.PI / 2 - C.lo;
+  ctx.save(); ctx.lineCap = 'round';
+  ctx.globalAlpha = 0.18 * arcFade; ctx.strokeStyle = '#fff'; ctx.lineWidth = 14;
+  ctx.beginPath(); ctx.arc(cx, cy, L, 0, 6.283); ctx.stroke();
+  ctx.globalAlpha = 0.26 * arcFade; ctx.strokeStyle = 'rgb(8,12,22)'; ctx.lineWidth = 20;
+  ctx.beginPath(); ctx.arc(cx, cy, L, a0 - 0.02, a1 + 0.02); ctx.stroke();
+  ctx.globalAlpha = 0.62 * arcFade; ctx.strokeStyle = '#fff'; ctx.lineWidth = 14;
   ctx.beginPath(); ctx.arc(cx, cy, L, a0, a1); ctx.stroke();
-  ctx.strokeStyle = 'rgba(255,255,255,0.88)';
-  ctx.lineWidth = 3;
-  ctx.beginPath(); ctx.arc(cx, cy, L - 11, a0, a1); ctx.stroke();
-  if (arc.sHas) {
-    var b0 = Math.PI / 2 - (arc.sHi + 0.02);
-    var b1 = Math.PI / 2 - (arc.sLo - 0.02);
-    var pulse = 0.72 + 0.2 * Math.sin(S.time * 7);
-    ctx.strokeStyle = 'rgba(255,214,96,' + pulse.toFixed(2) + ')';
-    ctx.lineWidth = 26;
+  ctx.globalAlpha = 0.5 * arcFade; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(cx, cy, L - 8, a0, a1); ctx.stroke();
+  if (C.sHas) {
+    var b0 = Math.PI / 2 - C.sHi - 0.015, b1 = Math.PI / 2 - C.sLo + 0.015;
+    var br = 0.5 + 0.5 * Math.sin(S.time * 3.4);
+    ctx.globalAlpha = 0.3 * arcFade; ctx.strokeStyle = 'rgb(8,12,22)'; ctx.lineWidth = 24;
+    ctx.beginPath(); ctx.arc(cx, cy, L, b0 - 0.01, b1 + 0.01); ctx.stroke();
+    ctx.globalAlpha = (0.2 + 0.14 * br) * arcFade; ctx.strokeStyle = 'rgb(255,206,96)'; ctx.lineWidth = 24;
     ctx.beginPath(); ctx.arc(cx, cy, L, b0, b1); ctx.stroke();
-    ctx.strokeStyle = 'rgba(255,246,200,0.95)';
-    ctx.lineWidth = 6;
+    ctx.globalAlpha = (0.72 + 0.25 * br) * arcFade; ctx.strokeStyle = 'rgb(255,214,96)'; ctx.lineWidth = 16;
     ctx.beginPath(); ctx.arc(cx, cy, L, b0, b1); ctx.stroke();
-    // 已经摆进甜区：再亮一档（= 现在松手就「准」）
-    if (arc.th >= arc.sLo - 0.035 && arc.th <= arc.sHi + 0.035) {
-      ctx.strokeStyle = 'rgba(255,250,232,0.95)';
-      ctx.lineWidth = 11;
-      ctx.beginPath(); ctx.arc(cx, cy, L - 15, b0, b1); ctx.stroke();
+    ctx.globalAlpha = 0.95 * arcFade; ctx.strokeStyle = 'rgb(255,250,222)'; ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.arc(cx, cy, L, b0, b1); ctx.stroke();
+    var cs = Math.PI / 2 - (C.sLo + C.sHi) / 2, ux = Math.cos(cs), uy = Math.sin(cs);
+    var r0 = L + 17, r1 = r0 + 28;
+    ctx.globalAlpha = (0.5 + 0.4 * br) * arcFade;
+    for (var k = 0; k < 2; k++) {          // 先深色衬底，再金色箭头
+      var g2 = k ? 0 : 3, w2 = k ? 5 : 11, e = r1 + 7 + g2, hw = 9 + g2;
+      ctx.strokeStyle = ctx.fillStyle = k ? 'rgb(255,228,150)' : 'rgb(8,12,22)';
+      ctx.lineWidth = w2;
+      ctx.beginPath(); ctx.moveTo(cx + ux * r0, cy + uy * r0); ctx.lineTo(cx + ux * r1, cy + uy * r1); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(cx + ux * e, cy + uy * e);
+      ctx.lineTo(cx + ux * r1 - uy * hw, cy + uy * r1 + ux * hw);
+      ctx.lineTo(cx + ux * r1 + uy * hw, cy + uy * r1 - ux * hw);
+      ctx.closePath(); ctx.fill();
     }
   }
+  ctx.restore();
+}
+
+/* 「你在这圈上的位置」：小人正好坐在弧上，点画在弧里会被挡住，
+   所以挪到弧外沿 17 px，并在小人之后才画，保证盖在最上面。 */
+function drawArcDot() {
+  var C = arcLive();
+  if (!C || arcFade <= 0.01 || !(C.L > 34)) return;
+  var L = C.L, cx = toScreenX(C.ax), cy = toScreenY(C.ay);
+  var cth = Math.PI / 2 - C.th, ux = Math.cos(cth), uy = Math.sin(cth);
+  var inSweet = C.sHas && C.th >= C.sLo - 0.02 && C.th <= C.sHi + 0.02;
+  var px = cx + ux * (L + 17), py = cy + uy * (L + 17);
+  ctx.save(); ctx.globalAlpha = arcFade; ctx.lineCap = 'round';
+  ctx.lineWidth = 2;                                  // 把点和弧连起来的一小截指针
+  ctx.strokeStyle = inSweet ? 'rgb(255,226,140)' : 'rgba(255,255,255,0.75)';
+  ctx.beginPath(); ctx.moveTo(cx + ux * (L + 5), cy + uy * (L + 5));
+  ctx.lineTo(cx + ux * (L + 9), cy + uy * (L + 9)); ctx.stroke();
+  ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(8,12,22,0.6)';
+  ctx.beginPath(); ctx.arc(px, py, 11, 0, 6.283); ctx.stroke();
+  ctx.beginPath(); ctx.arc(px, py, 10, 0, 6.283);
+  ctx.fillStyle = inSweet ? 'rgb(255,226,140)' : '#fff'; ctx.fill();
+  ctx.lineWidth = 2.5;
+  ctx.strokeStyle = inSweet ? '#fff' : 'rgb(255,206,96)'; ctx.stroke();
   ctx.restore();
 }
 
@@ -2208,6 +2269,7 @@ function render() {
   drawArc();
   drawRope();
   drawPlayer();
+  drawArcDot();
   drawParticles();
   drawFloats();
   if (flash > 0) {
