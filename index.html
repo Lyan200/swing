@@ -49,10 +49,10 @@
         并点明是不是远抓断的连击，按档给一句改进提示。
      E) 标题页「今日一局」：种子＝当天日期哈希，同一天布局固定；结算显示今日最远，
         存 dang_daily；最远段位存 dang_rank，标题页显示「最远到过：段名 · n 米」。
-   v0.6.2 修改（真机反馈：那根黄粗线条看不懂）：
-     松手弧重画成能读的仪表——淡整圈 + 白色可行带 + 金色甜区（细一圈、带外发光）+
-     甜区正中的朝外短箭头 + 跟着摆角走的白点（「你现在在这圈上的位置」）；
-     抓住锚点后 0.2 秒淡出。判定与分数一个数没动。
+   v0.6.2 松手弧重画（真机反馈看不懂那根黄线）：淡整圈 + 白可行带 + 金甜区（细、带外发光）
+     + 朝外短箭头 + 随摆角移动的白点；抓住后 0.2 秒淡出。判定分数一个数没动。
+   v0.6.3 主角换成 A 兜帽旅人小孩：坐板 / 空中 / 俯冲三姿态，0.1 s 指数过渡；
+     换色值、握绳距 40→34、去掉 1.3 倍放大。判定、分数、锚点、关卡一个数没动。
    全部画面由 Canvas 2D 代码绘制，不用任何外部图片 / 字体 / 音频文件。
    ========================================================================= */
 (function () {
@@ -444,7 +444,7 @@ function themeOfAnchor(i) {
   if (th < 0) th = Math.floor((i - SEG_START[7]) / 24) % 2;
   return th;
 }
-/* 段界锚点序号：第 k 段结束 = 第 k+1 段起点。末段（无尽回廊）之后按 SEG_EVERY 个锚点循环。 */
+/* 段界锚点序号：第 k 段结束 = 第 k+1 段起点；末段之后按 SEG_EVERY 循环 */
 function segBoundaryAnchor(k) {
   if (k < SEG_START.length) return SEG_START[k];
   return SEG_START[7] + (k - 7) * TUNE.SEG_EVERY;
@@ -523,7 +523,7 @@ function genAnchor(i) {
   var mv = (i >= 12 && !prev.mv && r() < mvRate);
   var amp = mv ? (seg.ampMin + r() * (seg.ampMax - seg.ampMin)) : 0;
 
-  // 预留两个锚点各自摆动的余量，再按可达包线收口 → P0「无解锚点」根治
+  // 留两个锚点摆动余量，再按可达包线收口 → P0「无解锚点」根治
   var reserve = (prev.mv ? prev.amp : 0) + amp;
   var cap = reachMax(dy) * 0.92 - reserve;
   if (cap < 210) {
@@ -597,6 +597,7 @@ function reset(seed, daily) {
   shake = 0; flash = 0.22;      // 重开时轻轻一亮，接上新一局
   grabAnchor._last = undefined;
   arcFade = 0; arcCache = null; arcFadeT = 0;   // 弧不要带着上一局的残影进来
+  poseDisp = null; poseLastT = 0;   // 姿态也不要从上局拖着滑进来
 }
 
 /* -- 判定与动作 ---------------------------------------------------------- */
@@ -604,7 +605,7 @@ function comboMult(c) {
   if (c >= 20) return 3; if (c >= 15) return 2.5; if (c >= 10) return 2;
   if (c >= 6) return 1.5; if (c >= 3) return 1.2; return 1;
 }
-/* 总倍率 = 连击分档 × 本次抓取档位 ×（甜区 ×1.15）×（穿环 ×1.6），封顶 ×4 */
+/* 总倍率 = 连击档 × 抓取档 × 甜区 1.15 × 穿环 1.6，封顶 ×4 */
 function totalMult() {
   var m = comboMult(S.combo) * S.tierMult;
   if (S.sweet) m *= TUNE.SWEET_MULT;
@@ -622,8 +623,8 @@ function floatText(txt, x, y, col) {
 function grabAnchor(a, idx, d, dTier) {
   var wasDive = P.dive && P.diveT >= TUNE.DIVE_MIN_T;   // 俯冲中抓住
   // A2 · 贴抓 / 稳抓 / 远抓：dTier 是这条轨迹离锚心的最近距离（见 tryGrab）。
-  // 直接用「进磁吸圈那一刻的距离」不行——磁吸圈半径就是 GRAB_R，抓到的瞬间永远贴着圈边，
-  // 三档会全落进远抓（实测自动跑 maxCombo 恒为 1）。所以按命中参数判，才是真的「贴不贴」。
+  // 用「进磁吸圈那刻的距离」判档不行：抓到的瞬间永远贴圈边，三档全会落进远抓，
+  // 所以按命中参数 dTier 判，才是真的「贴不贴」。
   var tier;
   if (dTier <= GRAB_R * TUNE.TIER_PERFECT) { tier = 0; S.tierMult = TUNE.MULT_PERFECT; }
   else if (dTier <= GRAB_R * TUNE.TIER_GOOD) { tier = 1; S.tierMult = TUNE.MULT_GOOD; }
@@ -636,7 +637,7 @@ function grabAnchor(a, idx, d, dTier) {
     var nx0 = (P.x - a.x) / d, ny0 = (P.y - a.y) / d;
     P.x = a.x + nx0 * P.ropeLen; P.y = a.y + ny0 * P.ropeLen;
   }
-  // 不再抹掉径向速度：绳还松着，人就继续往外飞，绳子自己绷紧（修「抓上发软」）
+  // 不抹掉径向速度：绳松着就继续往外飞，绳子自己绷紧（修「抓上发软」）
   a.pop = 1;
   S.grabs++;
   var chained = (grabAnchor._last !== undefined && idx === grabAnchor._last + 1);
@@ -674,7 +675,7 @@ function grabAnchor(a, idx, d, dTier) {
   }
   P.dive = false; P.diveT = 0; S.nearGap = 1e9;
   S.sweet = false;                       // 甜区只管到下一次抓
-  // 穿环的 ×1.6 不再在抓锚点时清掉，一直留到下一次跨段（死亡/重开由 reset 清零）
+  // 穿环 ×1.6 抓锚点不清，留到下一次跨段（死亡/重开由 reset 清零）
   if (S.combo >= 3) Sfx.combo(S.combo);
   ensureAnchors();
   // B · 跨段
@@ -835,7 +836,7 @@ function step(dt) {
       var spA = Math.sqrt(P.vx * P.vx + P.vy * P.vy);
       if (spA > DIVE_VMAX) { P.vx *= DIVE_VMAX / spA; P.vy *= DIVE_VMAX / spA; }
       P.x += P.vx * dt; P.y += P.vy * dt;
-      // C · 低空金环：俯冲中穿过才算「本段距离分 ×1.6」，抓到下一个锚点就结束
+      // C · 低空金环：俯冲穿过才算「本段 ×1.6」，抓到下一个锚点就结束
       for (var ri = 0; ri < RINGS.length; ri++) {
         var rg = RINGS[ri];
         if (rg.passed || rg.i > S.cur + 4) continue;
@@ -970,8 +971,7 @@ function autoThink() {
    落点离下一个锚点最近距离 ≤ GRAB_R 的 φ＝可行松手区间，≤ 0.6R＝甜区。
    弧随摆动实时收放，玩家能直接看见「现在松手就落在锚点上」。 */
 var arc = { has: false, sHas: false, lo: 0, hi: 0, sLo: 0, sHi: 0, th: 0, L: 0 };
-/* 弧的显示状态：抓住锚点后 0.2 秒淡出（不硬切），重新可用时 0.1 秒淡入。
-   淡出期间用最后一帧有效的几何继续画，所以是「慢慢消失」而不是「跳没了」。 */
+/* 弧的显示：抓住后 0.2 s 淡出、可用时 0.1 s 淡入；淡出期间沿用最后一帧几何。 */
 var arcFade = 0, arcFadeT = 0, arcCache = null;
 var ARC_FADE_OUT = 0.20, ARC_FADE_IN = 0.10;
 function flightNear(x0, y0, vx, vy, tgt) {
@@ -1364,7 +1364,7 @@ function drawAnchor(a, isNext) {
   ctx.restore();
 }
 
-/* 一副秋千：两根绳 + 坐板。ax,ay 锚点中心；px,py 坐板中心；br 坐板倾角 */
+/* 秋千：两根绳 + 坐板。ax,ay 锚点；px,py 板心；br 板倾角 */
 function drawSwingPair(ax, ay, px, py, ropeLen, br, alpha) {
   var cb = Math.cos(br), sb = Math.sin(br);
   var lx = px - BOARD_HALF * cb, ly = py - BOARD_HALF * sb;
@@ -1448,8 +1448,12 @@ function boardTilt() {
   return clamp(base, -0.5, 0.5);
 }
 
-/* 小人（坐姿：屁股在板上，腿在板前垂下，双手向上抓绳） */
-var SKIN = '#f2c9a0', SUIT = '#f4e8d2', SUIT_DARK = '#20233a', OUTLINE = '#0b0e1a';
+/* 主角 A：兜帽旅人小孩，三姿态共用一副骨架；数值见美术规格，无渐变/纹理/图片 */
+var C_MAIN = '#131A33', C_FAR = '#080B16', C_NEAR = '#3A4878';
+var C_HOOD = '#27335A', C_FACE = '#33406B', C_WARM = '255,192,120';
+var POSE_TAU = 0.038;                 // 指数收敛，约 0.1 s 到 95%
+var POSE_AIR = -0.262, POSE_DIVE = 0.419;   // 空中 −15°、俯冲 +24°
+var poseDisp = null, poseLastT = 0;
 
 function limb(pts, w, col) {
   ctx.strokeStyle = col; ctx.lineWidth = w; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
@@ -1458,7 +1462,7 @@ function limb(pts, w, col) {
   ctx.stroke();
 }
 
-/* 手抓绳：按绳子的实际走向算出两只手的位置（世界坐标 → 人自己的局部坐标） */
+/* 手抓绳：按绳子实际走向算两只手（世界 → 人的局部坐标） */
 function handLocal(br) {
   if (!P.a) return null;
   var cb = Math.cos(br), sb = Math.sin(br);
@@ -1467,95 +1471,117 @@ function handLocal(br) {
     var ex = P.x + s * BOARD_HALF * cb, ey = P.y + s * BOARD_HALF * sb;
     var hx = P.a.x + s * HOOK, hy = P.a.y + 6;
     var dx = hx - ex, dy = hy - ey, dl = Math.sqrt(dx * dx + dy * dy) || 1;
-    var len = 40;                    // 手沿绳往上抓多远
+    var len = 34;                    // 抓绳高度
     var wx = ex + dx / dl * len, wy = ey + dy / dl * len;
-    // 转到人的局部坐标：先相对板心，再反向转 br*0.5，再除以人物缩放
     var rx = wx - P.x, ry = wy - P.y;
     var ca = Math.cos(-br * 0.5), sa = Math.sin(-br * 0.5);
-    out.push([(rx * ca - ry * sa) / 1.3, (rx * sa + ry * ca) / 1.3]);
+    out.push([rx * ca - ry * sa, rx * sa + ry * ca]);
   }
   return { far: out[0], near: out[1] };
 }
 
-function drawSeatedFigure(br, flying) {
-  var sp = Math.sqrt(P.vx * P.vx + P.vy * P.vy);
-  var sw = clamp(sp / 900, 0, 1);
-  var swing = Math.sin(S.time * 6);
-  var hands = flying ? null : handLocal(br);
-
-  // 局部坐标：原点＝坐板面中心，+x 朝前，+y 朝下
-  var HW = BOARD_HALF - 9;          // 手抓绳的位置
-  var hip = [0, 0], sh = [3, -31];
-  var farArm, nearArm, farLeg, nearLeg;
-  var tucked = flying && P.dive && P.diveT > 0.02;   // 俯冲：抱膝
-  if (flying) {
-    if (tucked) {
-      farArm = [sh, [-15, -15], [-9, 12]];
-      nearArm = [sh, [16, -13], [13, 14]];
-      farLeg = [hip, [-5, 14], [5, 24]];
-      nearLeg = [hip, [12, 12], [19, 25]];
-    } else {
-      farArm = [sh, [-18, -18], [-26, 4]];
-      nearArm = [sh, [20, -16], [30, 2]];
-      farLeg = [hip, [-12, 20], [-18, 42]];
-      nearLeg = [hip, [16, 18], [20, 40]];
-    }
-  } else {
-    // 两只手向上抓着左右两根绳（绳子就挂在板两头）
-    farArm = [sh, [-26, -31], hands ? hands.far : [-HW, -32]];
-    nearArm = [sh, [27, -31], hands ? hands.near : [HW, -32]];
-    // 大腿往前伸、小腿垂下，随摆幅轻轻前后晃
-    farLeg = [hip, [24, 9], [30, 40 + swing * 2.5]];
-    nearLeg = [hip, [28, 11], [35, 44 - swing * 2.5]];
+/* 19 个数：髋 肩 头 近手 远手 近膝 远膝 近脚 远脚 转角 */
+function poseTarget(flying, tucked, hands) {
+  if (!flying) {
+    return [0, 0, -2, -27, 4, -45,
+      hands ? hands.near[0] : 50, hands ? hands.near[1] : -40,
+      hands ? hands.far[0] : -48, hands ? hands.far[1] : -40,
+      28, 9, 20, 6, 36, 28, 26, 25, 0];
   }
-
-  // 1) 深色剪影（压在任何背景上都有形）
-  limb([hip, sh], 24, OUTLINE);
-  limb(farArm, 14, OUTLINE); limb(nearArm, 14, OUTLINE);
-  limb(farLeg, 17, OUTLINE); limb(nearLeg, 17, OUTLINE);
-  ctx.fillStyle = OUTLINE;
-  ctx.beginPath(); ctx.arc(4, -50, 15, 0, 6.283); ctx.fill();
-
-  // 2) 远侧肢体（暗一档）
-  limb(farArm, 8, '#2a2f4a');
-  limb(farLeg, 11, '#262b43');
-  // 3) 躯干
-  limb([hip, sh], 17, '#20233a');
-  ctx.strokeStyle = 'rgba(120,132,180,0.35)'; ctx.lineWidth = 3; ctx.lineCap = 'round';
-  ctx.beginPath(); ctx.moveTo(-4, -6); ctx.lineTo(-2, -26); ctx.stroke();
-  // 4) 近侧肢体
-  limb(nearArm, 8, '#3d4463');
-  limb(nearLeg, 11, '#39405e');
-  // 鞋
-  ctx.fillStyle = '#101322';
-  var fn = flying ? nearLeg[2] : [35, 44 - swing * 2.5];
-  var ff = flying ? farLeg[2] : [30, 40 + swing * 2.5];
-  ctx.beginPath(); ctx.ellipse(ff[0], ff[1], 7.5, 5, 0.2, 0, 6.283); ctx.fill();
-  ctx.beginPath(); ctx.ellipse(fn[0], fn[1], 8, 5.4, 0.25, 0, 6.283); ctx.fill();
-  // 手（抓住绳子的位置 / 空中抱膝时收在膝前）
-  ctx.fillStyle = '#e9c39b';
-  var hn = nearArm[2];
-  var hf = farArm[2];
-  ctx.beginPath(); ctx.arc(hf[0], hf[1], 4.6, 0, 6.283); ctx.fill();
-  ctx.beginPath(); ctx.arc(hn[0], hn[1], 4.8, 0, 6.283); ctx.fill();
-  // 5) 围巾
-  ctx.save();
-  ctx.strokeStyle = '#e8503a'; ctx.lineWidth = 6; ctx.lineCap = 'round';
-  ctx.beginPath();
-  ctx.moveTo(1, -33);
-  ctx.quadraticCurveTo(-20 - 14 * sw, -30 + 7 * Math.sin(S.time * 9), -46 - 26 * sw, -14 + 10 * Math.sin(S.time * 7 + 1));
-  ctx.stroke();
-  ctx.restore();
-  // 6) 头（侧脸朝前，后脑深色头发）
-  ctx.fillStyle = '#e9c39b';
-  ctx.beginPath(); ctx.arc(4, -50, 11.5, 0, 6.283); ctx.fill();
-  ctx.fillStyle = '#1b1d30';
-  ctx.beginPath(); ctx.arc(2, -52, 11.5, 1.35, 6.0); ctx.fill();
-  ctx.beginPath(); ctx.arc(-2, -55, 9, 0, 6.283); ctx.fill();
-  ctx.fillStyle = 'rgba(255,246,226,0.55)';
-  ctx.beginPath(); ctx.arc(9, -53, 4.2, 0, 6.283); ctx.fill();
+  if (tucked) {                       // 俯冲：收腿低头，手往身后甩
+    return [0, 0, 12, -12, 26, -24, 47, -25, -16, -21, 24, 10, 16, 8, 20, 27, 9, 25, POSE_DIVE];
+  }
+  return [0, 0, 10, -20, 18, -36, 54, -39, -33, -27, -2, 17, -11, 13, -12, 36, -24, 26, POSE_AIR];
 }
 
+/* 指数趋近目标姿态：随便打断都接得上 */
+function poseStep(flying, tucked, hands) {
+  var t = poseTarget(flying, tucked, hands);
+  var dt = clamp(S.time - poseLastT, 0, 0.05);
+  poseLastT = S.time;
+  if (!poseDisp || !(dt > 0)) { poseDisp = t.slice(); return poseDisp; }
+  var k = 1 - Math.exp(-dt / POSE_TAU);
+  for (var i = 0; i < t.length; i++) poseDisp[i] += (t[i] - poseDisp[i]) * k;
+  if (hands) {          // 手收得快些：不掉绳，也不硬跳
+    var kh = 1 - Math.exp(-dt / 0.012);
+    for (var j = 6; j < 10; j++) poseDisp[j] += (t[j] - poseDisp[j]) * kh;
+  }
+  return poseDisp;
+}
+
+/* 肘：连线中点拱一下，不像直棍 */
+function elbow(a, b, bend) {
+  var dx = b[0] - a[0], dy = b[1] - a[1];
+  var dl = Math.sqrt(dx * dx + dy * dy) || 1;
+  return [(a[0] + b[0]) / 2 - dy / dl * bend, (a[1] + b[1]) / 2 + dx / dl * bend];
+}
+
+function drawFigure(br, flying) {
+  var tucked = flying && P.dive && P.diveT > 0.02;
+  var d = poseStep(flying, tucked, flying ? null : handLocal(br));
+  var FS = 1.08;            // 320 档放 8%（手不放大，否则离绳）
+  var hip = [d[0] * FS, d[1] * FS], sh = [d[2] * FS, d[3] * FS], hd = [d[4] * FS, d[5] * FS];
+  var nh = [d[6], d[7]], fh = [d[8], d[9]];
+  var nk = [d[10] * FS, d[11] * FS], fk = [d[12] * FS, d[13] * FS];
+  var nf = [d[14] * FS, d[15] * FS], ff = [d[16] * FS, d[17] * FS];
+  var ne = elbow(sh, nh, flying ? 6 : 7), fe = elbow(sh, fh, -5);   // 远侧手臂肘往下坠
+  ctx.save(); ctx.rotate(d[18]);      // 整帧转角 −15° / +24°
+
+  // 1) 远侧肢体（最暗）
+  limb([sh, fe, fh], 7.0, C_FAR);
+  limb([hip, fk, ff], 10.0, C_FAR);
+  ctx.fillStyle = C_FAR;
+  ctx.beginPath(); ctx.ellipse(ff[0], ff[1], 7, 4.6, 0.2, 0, 6.283); ctx.fill();
+  ctx.beginPath(); ctx.arc(fh[0], fh[1], 4.4, 0, 6.283); ctx.fill();
+
+  // 2) 斗篷（躯干）：一条闭合路径，从肩到摆
+  ctx.fillStyle = C_MAIN;
+  ctx.beginPath();
+  ctx.moveTo(sh[0] - 7.5, sh[1] - 3);
+  ctx.quadraticCurveTo(hip[0] - 13, hip[1] - 3, hip[0] - 11, hip[1] + 13);
+  ctx.quadraticCurveTo(hip[0] - 2, hip[1] + 19, hip[0] + 9, hip[1] + 12);
+  ctx.quadraticCurveTo(hip[0] + 12.5, hip[1] - 4, sh[0] + 7.5, sh[1] - 3);
+  ctx.quadraticCurveTo(sh[0], sh[1] - 8, sh[0] - 7.5, sh[1] - 3);
+  ctx.closePath(); ctx.fill();
+  ctx.lineCap = 'round';           // 斗篷前缘暖边，身体才不糊进夜空
+  ctx.strokeStyle = 'rgba(' + C_WARM + ',0.50)'; ctx.lineWidth = 2.2;
+  ctx.beginPath(); ctx.moveTo(sh[0] + 6, sh[1] - 6);
+  ctx.quadraticCurveTo(sh[0] + 11, sh[1] + 9, hip[0] + 10, hip[1] + 5); ctx.stroke();
+
+  // 3) 近侧肢体（最亮）
+  limb([hip, nk, nf], 10.6, C_NEAR);
+  ctx.fillStyle = '#0E1428';
+  ctx.beginPath(); ctx.ellipse(nf[0], nf[1], 8, 5.2, 0.25, 0, 6.283); ctx.fill();
+  limb([sh, ne, nh], 7.6, C_NEAR);
+  ctx.fillStyle = '#4E5E94';
+  ctx.beginPath(); ctx.arc(nh[0], nh[1], 4.8, 0, 6.283); ctx.fill();
+
+  // 4) 兜帽（同斗篷色，帽后小尖）→ 帽内 → 脸 → 帽檐
+  ctx.fillStyle = C_MAIN;
+  ctx.beginPath(); ctx.arc(hd[0] - 1, hd[1] - 2, 13, 0, 6.283); ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(hd[0] - 12, hd[1] - 5); ctx.lineTo(hd[0] - 22, hd[1] + 6); ctx.lineTo(hd[0] - 10, hd[1] + 9);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = C_HOOD;
+  ctx.beginPath(); ctx.ellipse(hd[0] + 2.5, hd[1], 8.4, 8.2, 0, 0, 6.283); ctx.fill();
+  ctx.fillStyle = C_FACE;
+  ctx.beginPath(); ctx.ellipse(hd[0] + 4.5, hd[1] + 1, 4.4, 5.6, 0, 0, 6.283); ctx.fill();
+  ctx.strokeStyle = C_MAIN; ctx.lineWidth = 3.6; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.arc(hd[0] - 1, hd[1] - 2, 11.6, -1.0, 0.55); ctx.stroke();
+
+  // 5) 暖边：灯在右上，只压帽子右上弧和上臂
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = 'rgba(' + C_WARM + ',0.62)'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.arc(hd[0] - 1, hd[1] - 2, 12.7, -1.15, 0.2); ctx.stroke();
+  var ex2 = ne[0] - sh[0], ey2 = ne[1] - sh[1], el = Math.sqrt(ex2 * ex2 + ey2 * ey2) || 1;
+  var ox = -ey2 / el * 3.6, oy = ex2 / el * 3.6;
+  ctx.strokeStyle = 'rgba(' + C_WARM + ',0.34)'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(sh[0] + ox, sh[1] + oy);
+  ctx.lineTo(sh[0] + ex2 * 0.55 + ox, sh[1] + ey2 * 0.55 + oy); ctx.stroke();
+  ctx.restore();
+
+  return d[18];
+}
 function drawPlayer() {
   var p = P;
   var sx = toScreenX(p.x), sy = toScreenY(p.y);
@@ -1570,7 +1596,7 @@ function drawPlayer() {
   ctx.fillStyle = halo;
   ctx.beginPath(); ctx.arc(0, -22, 110, 0, 6.283); ctx.fill();
 
-  // (px,py) 就是坐板中心，人跟着板倾（人比板少倾一点，坐着才自然）
+  // (px,py) 是坐板中心，人跟着板倾（人比板少倾一点）
   var br = boardTilt();
 
   // 俯冲拖尾（屏幕空间，不跟着人转）
@@ -1592,10 +1618,9 @@ function drawPlayer() {
     }
   }
 
-  ctx.rotate(br * 0.5 + (p.a ? 0 : clamp(p.vy / 3200, 0, 0.5)));
+  ctx.rotate(br * 0.5);            // 人比板少倾一点（姿态转角画在图里）
   ctx.translate(0, -2);            // 屁股正好压在板面上
-  ctx.scale(1.3, 1.3);
-  drawSeatedFigure(br, !p.a);
+  drawFigure(br, !p.a);
   ctx.restore();
 
   // 加力提示环
@@ -1653,7 +1678,7 @@ function drawArc() {
   var L = C.L, cx = toScreenX(C.ax), cy = toScreenY(C.ay);
   var a0 = Math.PI / 2 - C.hi, a1 = Math.PI / 2 - C.lo;
   ctx.save(); ctx.lineCap = 'round';
-  ctx.globalAlpha = 0.18 * arcFade; ctx.strokeStyle = '#fff'; ctx.lineWidth = 14;
+  ctx.globalAlpha = 0.07 * arcFade; ctx.strokeStyle = '#fff'; ctx.lineWidth = 8;
   ctx.beginPath(); ctx.arc(cx, cy, L, 0, 6.283); ctx.stroke();
   ctx.globalAlpha = 0.26 * arcFade; ctx.strokeStyle = 'rgb(8,12,22)'; ctx.lineWidth = 20;
   ctx.beginPath(); ctx.arc(cx, cy, L, a0 - 0.02, a1 + 0.02); ctx.stroke();
@@ -1689,23 +1714,22 @@ function drawArc() {
   ctx.restore();
 }
 
-/* 「你在这圈上的位置」：小人正好坐在弧上，点画在弧里会被挡住，
-   所以挪到弧外沿 17 px，并在小人之后才画，保证盖在最上面。 */
+/* 「你在这圈上的位置」：点挪到弧外沿 17 px、在小人之后画，才不会被挡住。 */
 function drawArcDot() {
   var C = arcLive();
   if (!C || arcFade <= 0.01 || !(C.L > 34)) return;
   var L = C.L, cx = toScreenX(C.ax), cy = toScreenY(C.ay);
   var cth = Math.PI / 2 - C.th, ux = Math.cos(cth), uy = Math.sin(cth);
   var inSweet = C.sHas && C.th >= C.sLo - 0.02 && C.th <= C.sHi + 0.02;
-  var px = cx + ux * (L + 17), py = cy + uy * (L + 17);
+  var px = cx + ux * (L + 24), py = cy + uy * (L + 24);
   ctx.save(); ctx.globalAlpha = arcFade; ctx.lineCap = 'round';
   ctx.lineWidth = 2;                                  // 把点和弧连起来的一小截指针
   ctx.strokeStyle = inSweet ? 'rgb(255,226,140)' : 'rgba(255,255,255,0.75)';
   ctx.beginPath(); ctx.moveTo(cx + ux * (L + 5), cy + uy * (L + 5));
-  ctx.lineTo(cx + ux * (L + 9), cy + uy * (L + 9)); ctx.stroke();
-  ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(8,12,22,0.6)';
-  ctx.beginPath(); ctx.arc(px, py, 11, 0, 6.283); ctx.stroke();
-  ctx.beginPath(); ctx.arc(px, py, 10, 0, 6.283);
+  ctx.lineTo(cx + ux * (L + 16), cy + uy * (L + 16)); ctx.stroke();
+  ctx.lineWidth = 2.5; ctx.strokeStyle = 'rgba(8,12,22,0.6)';
+  ctx.beginPath(); ctx.arc(px, py, 8, 0, 6.283); ctx.stroke();
+  ctx.beginPath(); ctx.arc(px, py, 7, 0, 6.283);
   ctx.fillStyle = inSweet ? 'rgb(255,226,140)' : '#fff'; ctx.fill();
   ctx.lineWidth = 2.5;
   ctx.strokeStyle = inSweet ? '#fff' : 'rgb(255,206,96)'; ctx.stroke();
@@ -1733,7 +1757,7 @@ function drawRings() {
     ctx.strokeStyle = 'rgba(255,246,214,0.8)';
     ctx.lineWidth = 2.5;
     ctx.beginPath(); ctx.arc(0, 0, r.r - 10, 0, 6.283); ctx.stroke();
-    // 环里两道向下的箭头，提示「按住往下压才穿得过去」（不能用向右的三角形，会像播放键）
+    // 环里两道向下箭头：按住往下压才穿得过去（向右的三角形会像播放键）
     ctx.strokeStyle = 'rgba(255,232,160,' + (0.5 + 0.4 * pulse).toFixed(2) + ')';
     ctx.lineWidth = 7;
     ctx.lineCap = 'round';
@@ -1815,7 +1839,7 @@ function drawSigns() {
   ctx.restore();
 }
 
-/* B · 跨段大字（1.2 秒，前 0.15 淡入、后 0.35 淡出，同时有一声升调的提示音） */
+/* B · 跨段大字（1.2 s：淡入 0.15、淡出 0.35，配一声升调） */
 function drawBanner() {
   if (S.bannerT <= 0) return;
   var el = TUNE.BANNER_T - S.bannerT;
@@ -1961,7 +1985,7 @@ function drawHUD() {
         ctx.fillStyle = 'rgba(255,255,255,0.6)';
         ctx.fillText('距下一段 ' + Math.ceil(S.segM) + ' 米', VW / 2, top + 190);
       }
-      // 当前段名常驻左下角（B：已有的段名都上屏，不用等跨段才看得到）
+      // 当前段名常驻左下角，不用等跨段才看得到
       ctx.textAlign = 'left';
       ctx.font = fontSpec(36, 600);
       ctx.fillStyle = 'rgba(255,226,170,0.68)';
@@ -2352,7 +2376,7 @@ function onDown(e) {
     P.holding = true;
     Sfx.holdOn();
   } else {
-    // 空中按住＝俯冲；这一下按住会一直带到下一次抓绳，抓住就直接开始加力
+    // 空中按住＝俯冲，一直带到下一次抓绳，抓住就开始加力
     P.holding = true;
     P.dive = true; P.diveT = 0;
     Sfx.dive();
