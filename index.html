@@ -2182,6 +2182,12 @@ function hitC(e, b) {
   var k = cssW / VW, x = b.x * k, y = b.y * k, r = b.hit * k;
   return (e.clientX - x) * (e.clientX - x) + (e.clientY - y) * (e.clientY - y) < r * r;
 }
+function pagePt(e) {                                  // v0.7.1：窗口坐标 → 大玩家页坐标
+  if (!e || e.clientX === undefined) return null;
+  var k = pageK(), sc = scaleK * k, tx = Math.round(VW * (1 - k) / 2 * scaleK);
+  return { x: (e.clientX * DPR - tx) / sc, y: (e.clientY * DPR) / sc };
+}
+
 function hitRect(e, cx, cy, w, h) {
   if (!e || e.clientX === undefined) return false;
   var k = cssW / VW, x = e.clientX / k, y = e.clientY / k;
@@ -2332,8 +2338,8 @@ function drawHUD() {
   ctx.restore();
 }
 
-function drawPill(b, label, primary) {
-  var u = uiScale();
+function drawPill(b, label, primary, U) {
+  var u = U || uiScale();
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   if (primary) {
@@ -2804,7 +2810,7 @@ function eggStartFx(seed, hidden) {
 }
 function drawCelebration(t) {
   ctx.save();
-  ctx.setTransform(scaleK, 0, 0, scaleK, 0, 0);
+  ctx.setTransform(scaleK, 0, 0, scaleK, 0, 0);          // 庆典仍按全屏游戏坐标铺满窗口
   for (var s = 0; s < 20; s++) {
     var lay = eggFx.order[s], st = s * EGG_GAP, dur = EGG_DUR[lay];
     if (t < st || t > st + dur) continue;
@@ -2981,20 +2987,26 @@ function drawEggIcon(k, col, s) {
 }
 
 /* -- 大玩家页 -------------------------------------------------------------- */
+/* v0.7.1：矮视口（桌面 / 横屏窗口）里大玩家页用一块虚拟页高 PGH 排版，整页等比缩小并水平居中；
+   viewH ≥ 1400 时 PGH = viewH、k = 1，绘制结果与 v0.7.0 逐像素一致。 */
+function pageH() { return Math.max(viewH, 1400); }
+function pageK() { return Math.min(1, viewH / pageH()); }
+function eggU() { return clamp(pageH() / 1917, 0.55, 1.15); }   // 页面字号：竖屏与 uiScale 完全一致
+
 function eggBtns() {
-  var u = uiScale();
+  var u = eggU();
   var h = Math.round(128 * u);
-  var y = viewH * 0.40;
+  var y = pageH() * 0.40;
   return {
     replay: { x: VW / 2, y: y, w: 470, h: h },
     again: { x: VW / 2, y: y + h + Math.round(24 * u), w: 470, h: h }
   };
 }
 function eggCellRect(i) {
-  var u = uiScale();
+  var u = eggU();
   var gap = 7, cw = 134, ch = Math.round(116 * u);
   var gx0 = VW / 2 - (cw * 7 + gap * 6) / 2;
-  var gy0 = viewH * 0.545;
+  var gy0 = pageH() * 0.545;
   return { x: gx0 + (i % 7) * (cw + gap), y: gy0 + Math.floor(i / 7) * (ch + gap), w: cw, h: ch };
 }
 function drawEggCell(i, u, fs) {
@@ -3008,48 +3020,51 @@ function drawEggCell(i, u, fs) {
   rrPath(c.x, c.y, c.w, c.h, 14);
   ctx.stroke();
   var cx = c.x + c.w / 2, cy = c.y + c.h * 0.42;
+  var si = Math.min(1, u);                          // v0.7.1：格子只有被缩小时图标和名字内缩才跟着缩，竖屏 u ≥ 1 时恒为 1
   if (last && !lit) {
     ctx.textAlign = 'center';
     ctx.fillStyle = 'rgba(255,255,255,0.38)';
     ctx.font = fontSpec(Math.round(46 * u), 700);
-    ctx.fillText('?', cx, cy + 18);
+    ctx.fillText('?', cx, cy + Math.round(18 * si));
     return;
   }
   ctx.save();
   ctx.translate(cx, cy);
-  drawEggIcon(i, last ? '#FFC98A' : '#E9CDA2', 1);
+  drawEggIcon(i, last ? '#FFC98A' : '#E9CDA2', si);
   ctx.restore();
   ctx.textAlign = 'center';
   ctx.font = fontSpec(Math.round(fs), 500);
   ctx.fillStyle = last ? '#ffd98a' : 'rgba(255,255,255,0.66)';
-  ctx.fillText(EGG_NAMES[i], cx, c.y + c.h - 14);
+  ctx.fillText(EGG_NAMES[i], cx, c.y + c.h - Math.round(14 * si));
 }
 function drawEgg() {
   var t = S.time - S.eggAt;
-  var u = uiScale();
+  var u = eggU();
   var cov = clamp(t / 0.45, 0, 1);
+  var PGH = pageH(), k = pageK();                       // k < 1：矮视口整页等比缩小
   ctx.save();
-  ctx.setTransform(scaleK, 0, 0, scaleK, 0, 0);
+  ctx.setTransform(scaleK, 0, 0, scaleK, 0, 0);         // 底板铺满整个窗口（k=1 时与页面同一变换）
   ctx.fillStyle = 'rgba(6,8,16,' + (0.90 * cov).toFixed(3) + ')';
   ctx.fillRect(0, 0, VW, viewH);
+  ctx.setTransform(scaleK * k, 0, 0, scaleK * k, Math.round(VW * (1 - k) / 2 * scaleK), 0);
   ctx.globalAlpha = cov * (eggFx.on ? 0.32 : 1);   // 庆典演出时页面内容压暗，演出结束再亮回
   ctx.textAlign = 'center';
   ctx.fillStyle = '#fff6e6';
   ctx.font = fontSpec(Math.round(64 * u), 800);
-  ctx.fillText('大玩家', VW / 2, viewH * 0.085);
-  drawMedal(VW / 2, viewH * 0.19, Math.round(96 * u), S.time);
+  ctx.fillText('大玩家', VW / 2, PGH * 0.085);
+  drawMedal(VW / 2, PGH * 0.19, Math.round(96 * u), S.time);
   ctx.font = fontSpec(Math.round(42 * u), 600);
   ctx.fillStyle = 'rgba(255,240,220,0.92)';
   var line;
   if (S.eggRun) line = '本次 ' + S.eggRun.dist + ' 米 · 贴抓 ' + S.eggRun.perfect + ' 次 · 最高连击 ' + S.eggRun.combo;
   else line = '一局通关 ' + EGG.clears + ' 次 · 最长连灯 ' + EGG.bestStreak + ' 盏';
-  ctx.fillText(line, VW / 2, viewH * 0.285);
+  ctx.fillText(line, VW / 2, PGH * 0.285);
   ctx.font = fontSpec(Math.round(38 * u), 500);
   ctx.fillStyle = 'rgba(255,255,255,0.62)';
-  ctx.fillText('彩蛋收藏 ' + (EGG.hidden ? 21 : 20) + ' / 21', VW / 2, viewH * 0.332);
+  ctx.fillText('彩蛋收藏 ' + (EGG.hidden ? 21 : 20) + ' / 21', VW / 2, PGH * 0.332);
   var B = eggBtns();
-  drawPill(B.replay, '放一遍庆典', true);
-  drawPill(B.again, '再荡一次', false);
+  drawPill(B.replay, '放一遍庆典', true, u);
+  drawPill(B.again, '再荡一次', false, u);
   // 名字统一一个字号：以最宽的名字为准，保证 7 列都不挤
   var fs = Math.round(32 * u), mw = 0;
   ctx.font = fontSpec(fs, 500);
@@ -3325,10 +3340,12 @@ function onDown(e) {
   if (LAND) return;                      // 横屏遮罩：不响应
   if (hitC(e, muteBtn())) { Sfx.toggle(); return; }   // 任何状态只静音，不推进游戏
   if (S.eggOpen) return;                             // 开门进场动画期间不收输入
-  if (S.state === 'egg') {                           // 大玩家页
-    var EB = eggBtns();
-    if (hitRect(e, EB.replay.x, EB.replay.y, EB.replay.w, EB.replay.h)) { eggStartFx(EGG.seed, S.eggHidden); return; }
-    if (hitRect(e, EB.again.x, EB.again.y, EB.again.w, EB.again.h)) { S.state = 'title'; return; }
+  if (S.state === 'egg') {                           // 大玩家页（页面坐标系）
+    var EB = eggBtns(), P = pagePt(e);
+    if (P) {
+      if (Math.abs(P.x - EB.replay.x) <= EB.replay.w / 2 && Math.abs(P.y - EB.replay.y) <= EB.replay.h / 2) { eggStartFx(EGG.seed, S.eggHidden); return; }
+      if (Math.abs(P.x - EB.again.x) <= EB.again.w / 2 && Math.abs(P.y - EB.again.y) <= EB.again.h / 2) { S.state = 'title'; return; }
+    }
     return;
   }
   if (helpOpen) {
@@ -3446,6 +3463,19 @@ window.__egg = {
     reset(12345); S.state = 'title'; timeScale = 1;
     return out;
   },
+  // v0.7.1：大玩家页几何（CSS 像素），用来验证矮视口下两按钮与 21 格实测不重叠
+  geo: function () {
+    var PGH = pageH(), k = pageK(), sc = scaleK * k, tx = Math.round(VW * (1 - k) / 2 * scaleK);
+    function box(x0, y0, x1, y1) {
+      return { x: (x0 * sc + tx) / DPR, y: y0 * sc / DPR, w: (x1 - x0) * sc / DPR, h: (y1 - y0) * sc / DPR };
+    }
+    var B = eggBtns(), out = [box(B.replay.x - B.replay.w / 2, B.replay.y - B.replay.h / 2, B.replay.x + B.replay.w / 2, B.replay.y + B.replay.h / 2)];
+    out.push(box(B.again.x - B.again.w / 2, B.again.y - B.again.h / 2, B.again.x + B.again.w / 2, B.again.y + B.again.h / 2));
+    for (var i = 0; i < 21; i++) { var c = eggCellRect(i); out.push(box(c.x, c.y, c.x + c.w, c.y + c.h)); }
+    return { viewH: viewH, PGH: PGH, k: k, scaleK: scaleK, DPR: DPR, rects: out };
+  },
+  // v0.7.1：按窗口坐标走一遍真实 onDown（自检大玩家页两个按钮的命中）
+  tap: function (cx, cy) { onDown({ clientX: cx, clientY: cy, preventDefault: function () {} }); return S.state; },
   // 隐藏款：8 种（通关 / 掉绳 / 非完美）组合逐个过一遍判定
   hiddenProbe: function () {
     var bd = S.eggDrops, bb = S.eggBad, out = [];
