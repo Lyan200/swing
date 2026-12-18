@@ -2532,23 +2532,30 @@ function fx4(u, sd) {                                    // 5 纸鹤群
   }
   ctx.globalAlpha = 1;
 }
-function fx5(u, sd) {                                    // 6 月潮
-  var a = fxE(u), i;
-  ctx.globalAlpha = a * 0.9;
-  ctx.strokeStyle = '#f6ecd6';
-  ctx.lineWidth = 9;
-  ctx.beginPath(); ctx.arc(VW * 0.30, viewH * 0.22, 56, 2.0, 5.3); ctx.stroke();
-  ctx.lineWidth = 4;
-  ctx.strokeStyle = '#9fd8e8';
+function fx5(u, sd) {                                    // 6 月潮（v0.7.5：实心圆月 + 三排水面横虚线）
+  var a = fxE(u), i, x, half, sp, rise, my, wy0;
+  var mx = VW / 2, cy0 = Math.round(pageH() * 0.26);          // 锚在奖章位：432×960 下圆心 (540, 624)
+  rise = clamp(u / 0.214, 0, 1);                             // 0–0.6 s：从下方 40 px 升到位
+  my = cy0 + (1 - rise) * 40;
+  ctx.fillStyle = '#FFE9C0';
+  ctx.globalAlpha = a * 0.06;                                // 最外层光晕
+  ctx.beginPath(); ctx.arc(mx, my, 176, 0, Math.PI * 2); ctx.fill();
+  ctx.globalAlpha = a * 0.12;                                // 中层光晕
+  ctx.beginPath(); ctx.arc(mx, my, 132, 0, Math.PI * 2); ctx.fill();
+  ctx.globalAlpha = a * 0.25;                                // 内层光晕
+  ctx.beginPath(); ctx.arc(mx, my, 96, 0, Math.PI * 2); ctx.fill();
+  ctx.globalAlpha = a * 0.95;                                // 实心圆盘（半径 62）
+  ctx.beginPath(); ctx.arc(mx, my, 62, 0, Math.PI * 2); ctx.fill();
+  wy0 = cy0 + 62 + 40;                                       // 三排横虚线：圆月下沿往下 40 px 起
+  ctx.fillStyle = '#BFD6E8';
   for (i = 0; i < 3; i++) {
-    var yy = viewH + 40 - u * (viewH * 0.62) - i * 46;
-    ctx.globalAlpha = a * (0.5 - i * 0.12);
-    ctx.beginPath();
-    for (var x = -40; x <= VW + 40; x += 40) {
-      var wy = yy + Math.sin(x * 0.006 + u * 7 + i) * 16;
-      if (x === -40) ctx.moveTo(x, wy); else ctx.lineTo(x, wy);
+    sp = clamp((u - (0.143 + i * 0.05)) / 0.35, 0, 1);       // 0.4 s 起逐排向两侧扩散到出画
+    if (sp <= 0) continue;
+    half = sp * (VW * 0.62 + 140);
+    ctx.globalAlpha = a * Math.min(0.86, 0.5 + i * 0.12);
+    for (x = -44; x <= VW + 44; x += 44) {                   // 26 实 + 18 空，线高 3
+      if (Math.abs(x + 13 - mx) <= half) ctx.fillRect(x, wy0 + i * 34 - 1.5, 26, 3);
     }
-    ctx.stroke();
   }
   ctx.globalAlpha = 1;
 }
@@ -2872,6 +2879,7 @@ function eggStartFx(delay) {
   eggFx.dur = EGG_ONE_T;
   eggFx.wait = (delay > 0) ? delay : 0;
   eggFx.on = eggFx.wait <= 0;
+  eggFx.reveal = 0; eggFx.revealAt = 0;         // v0.7.5：重播时按钮也重新隐藏，等这一遍放完再淡入
 }
 function drawCelebration(t) {
   ctx.save();
@@ -2951,10 +2959,12 @@ function drawEgg() {
   else line = '一局通关 ' + EGG.clears + ' 次 · 最长连灯 ' + EGG.bestStreak + ' 盏';
   ctx.fillText(line, VW / 2, PGH * 0.37);
   var B = eggBtns();
-  drawPill(B.replay, '放一遍庆典', eggFx.reveal === 1, u);   // v0.7.3：揭晓前可点但不抢眼，揭晓后恢复主按钮
-  drawPill(B.again, '再荡一次', false, u);
-  if (eggFx.reveal) {                                   // v0.7.3：演完才落名字，这是揭晓不是预告
-    var base = cov * (eggFx.on ? 0.32 : 1);
+  var base = cov * (eggFx.on ? 0.32 : 1);
+  if (eggFx.reveal) {                                   // v0.7.5：播放时按钮不出现，揭晓后与名字一起淡入
+    var rv = clamp((S.time - eggFx.revealAt) / 0.40, 0, 1);
+    ctx.globalAlpha = base * rv;
+    drawPill(B.replay, '放一遍庆典', eggFx.reveal === 1, u);
+    drawPill(B.again, '再荡一次', false, u);
     ctx.globalAlpha = base * clamp((S.time - eggFx.revealAt) / 0.45, 0, 1);
     ctx.font = fontSpec(Math.round(40 * u), 600);
     ctx.fillStyle = '#E9CDA2';
@@ -3231,6 +3241,7 @@ function onDown(e) {
   if (hitC(e, muteBtn())) { Sfx.toggle(); return; }   // 任何状态只静音，不推进游戏
   if (S.eggOpen) return;                             // 开门进场动画期间不收输入
   if (S.state === 'egg') {                           // 大玩家页（页面坐标系）
+    if (!eggFx.reveal) return;                       // v0.7.5：按钮没出现时不收任何点击（没有隐形热区）
     var EB = eggBtns(), P = pagePt(e);
     if (P) {
       if (Math.abs(P.x - EB.replay.x) <= EB.replay.w / 2 && Math.abs(P.y - EB.replay.y) <= EB.replay.h / 2) { eggStartFx(0); return; }
