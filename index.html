@@ -2950,9 +2950,6 @@ function drawEgg() {
   ctx.setTransform(scaleK * k, 0, 0, scaleK * k, Math.round(VW * (1 - k) / 2 * scaleK), 0);
   ctx.globalAlpha = cov * (eggFx.on ? 0.32 : 1);   // 庆典演出时页面内容压暗，演出结束再亮回
   ctx.textAlign = 'center';
-  ctx.fillStyle = '#fff6e6';
-  ctx.font = fontSpec(Math.round(64 * u), 800);
-  ctx.fillText('大玩家', VW / 2, PGH * 0.15);
   drawMedal(VW / 2, PGH * 0.27, Math.round(96 * u), S.time);
   ctx.font = fontSpec(Math.round(42 * u), 600);
   ctx.fillStyle = 'rgba(255,240,220,0.92)';
@@ -2967,10 +2964,10 @@ function drawEgg() {
     ctx.globalAlpha = base * rv;
     drawPill(B.replay, '放一遍庆典', eggFx.reveal === 1, u);
     drawPill(B.again, '再荡一次', false, u);
-    ctx.globalAlpha = base * clamp((S.time - eggFx.revealAt) / 0.45, 0, 1);
-    ctx.font = fontSpec(Math.round(40 * u), 600);
-    ctx.fillStyle = '#E9CDA2';
-    ctx.fillText(EGG_NAMES[eggFx.idx >= 20 ? 20 : eggFx.idx], VW / 2, PGH * 0.445);   // v0.7.7：只放那句俏皮话
+    ctx.globalAlpha = base * clamp((S.time - eggFx.revealAt) / 0.45, 0, 1);   // v0.7.8：俏皮话顶上大玩家原来的位置
+    ctx.font = fontSpec(Math.round(62 * u), 800);
+    ctx.fillStyle = '#fff6e6';
+    ctx.fillText(EGG_NAMES[eggFx.idx >= 20 ? 20 : eggFx.idx], VW / 2, PGH * 0.155);
     ctx.globalAlpha = base;
   }
   ctx.globalAlpha = 1;
