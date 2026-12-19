@@ -7,7 +7,7 @@
 <meta name="theme-color" content="#0a0d16">
 <title>荡 · 屋顶与森林</title>
 <style>
-  html,body{margin:0;padding:0;height:100%;background:#0a0d16;overflow:hidden;}
+  html,body{margin:0;padding:0;height:100%;background:#0a0d16;overflow:hidden;position:fixed;inset:0;touch-action:none;overscroll-behavior:none;-webkit-touch-callout:none;}
   canvas{display:block;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent;}
 </style>
 </head>
@@ -78,12 +78,25 @@ document.body.appendChild(safeProbe);
 
 function resize() {
   DPR = Math.min(3, window.devicePixelRatio || 1);   // iPhone DPR3 不再被压成 2.5
-  cssW = Math.max(320, window.innerWidth);
-  cssH = Math.max(420, window.innerHeight);
-  cv.width = Math.round(cssW * DPR);
-  cv.height = Math.round(cssH * DPR);
-  cv.style.width = cssW + 'px';
-  cv.style.height = cssH + 'px';
+  /* v0.7.9：容器（小红书 / 微信全屏 webview）里 window.innerHeight 常把状态栏
+     也算进来，画布就会比能看见的那块「面板」更高。改成按布局视口取，
+     并在可视视口更小时按可视视口收，宁可小一点也不能溢出。 */
+  var de = document.documentElement;
+  var w = (de && de.clientWidth) || window.innerWidth || 320;
+  var h = (de && de.clientHeight) || window.innerHeight || 640;
+  var vv = window.visualViewport;
+  if (vv && vv.scale > 0.95 && vv.scale < 1.05) {
+    if (vv.width > 0 && vv.width < w) w = vv.width;
+    if (vv.height > 0 && vv.height < h) h = vv.height;
+  }
+  cssW = Math.max(320, Math.round(w));
+  cssH = Math.max(420, Math.round(h));
+  var cw = Math.round(cssW * DPR), chh = Math.round(cssH * DPR);
+  if (cv.width !== cw || cv.height !== chh) {
+    cv.width = cw; cv.height = chh;
+    cv.style.width = cssW + 'px';
+    cv.style.height = cssH + 'px';
+  }
   scaleK = cv.width / VW;
   viewH = cv.height / scaleK;
   // 手机横屏（矮于 520）给竖屏提示；桌面窗口不拦
@@ -92,11 +105,18 @@ function resize() {
   var sc = window.getComputedStyle(safeProbe);
   safeTopL = (parseFloat(sc.paddingTop) || 0) * k;
   safeBotL = (parseFloat(sc.paddingBottom) || 0) * k;
-  if (safeTopL < 40) safeTopL = 40;   // 没有 env() 时也给状态栏留位
-  if (safeBotL < 0) safeBotL = 0;
+  /* 全屏 webview 的 env() 常返回 0，状态栏就压在 HUD 上：给一个够高的兜底 */
+  if (safeTopL < 100) safeTopL = 100;
+  if (safeBotL < 30) safeBotL = 30;
 }
 window.addEventListener('resize', resize);
 window.addEventListener('orientationchange', function () { setTimeout(resize, 120); });
+if (window.visualViewport) {
+  window.visualViewport.addEventListener('resize', resize);
+  window.visualViewport.addEventListener('scroll', resize);
+}
+document.addEventListener('visibilitychange', function () { if (!document.hidden) setTimeout(resize, 60); });
+setTimeout(resize, 300); setTimeout(resize, 1200); setTimeout(resize, 2500);
 resize();
 
 function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
@@ -1692,9 +1712,13 @@ function boardTilt() {
 
 /* 主角 B：抱绳圆身小兽，三姿态共用一副骨架；数值见美术规格 B 列。
    无渐变 / 无纹理 / 无图片：圆 + 胶囊 + 两条耳朵三角 + 三个同心圆（绳卷）。沿用 limb()。 */
-var C_MAIN = '#131A31', C_FAR = '#080B16', C_NEAR = '#37446F';
-var C_HEAD2 = '#26325A', C_EAR_FAR = '#0E1428', C_COIL = '#E9CDA2';
-var C_HAND_N = '#43538A', C_FOOT = '#0E1428', C_WARM = '255,201,138';
+/* v0.7.9 配色：原来远侧手脚 #080B16 近乎全黑、近侧 #37446F 偏亮蓝，
+   同一只小兽被读成「左半边黑、右半边蓝」。远近两档都往中间收，
+   身上用柔和径向渐变代替「整块深色 + 偏右一块亮蓝」。 */
+var C_MAIN = '#131A31', C_FAR = '#18203C', C_NEAR = '#2B3660';
+var C_BODY_LO = '#242F55', C_HEAD_LO = '#2B3763';
+var C_EAR_FAR = '#121930', C_COIL = '#E9CDA2';
+var C_HAND_N = '#3A4879', C_FOOT = '#141B33', C_WARM = '255,201,138';
 var POSE_TAU = 0.038;                 // 指数收敛，约 0.1 s 到 95%
 var POSE_AIR = -0.262, POSE_DIVE = 0.419;   // 空中 −15°、俯冲 +24°
 var poseDisp = null, poseLastT = 0;
@@ -1840,12 +1864,16 @@ function drawFigure(br, flying) {
   limb([hip, fk, ff], 10.2, C_FAR);
   ctx.fillStyle = C_FAR;
   ctx.beginPath(); ctx.ellipse(ff[0], ff[1], 7, 4.6, 0.2, 0, 6.283); ctx.fill();
-  ctx.fillStyle = C_HEAD2;         /* 远侧手：比远侧臂亮一档，比近侧暗 */
+  ctx.fillStyle = '#232D50';       /* 远侧手：比远侧臂亮一档，比近侧暗 */
   ctx.beginPath(); ctx.arc(fh[0], fh[1], 4.4, 0, 6.283); ctx.fill();
 
-  // 2) 圆身：髋肩中点为心，r 19.5 的圆（不用渐变，和夜色只差一档明度）
+  // 2) 圆身：髋肩中点为心，r 19.5 的圆（光从右上压下来，柔和渐变，不切两半）
   var bc = [(hip[0] + sh[0]) / 2 + 1, (hip[1] + sh[1]) / 2 + 1];
-  ctx.fillStyle = C_MAIN;
+  var bg = ctx.createRadialGradient(bc[0] + 6.5, bc[1] - 7, 2, bc[0], bc[1], 22);
+  bg.addColorStop(0, C_BODY_LO);
+  bg.addColorStop(0.72, C_MAIN);
+  bg.addColorStop(1, C_MAIN);
+  ctx.fillStyle = bg;
   ctx.beginPath(); ctx.arc(bc[0], bc[1], 19.5, 0, 6.283); ctx.fill();
 
   /* 绳卷放在第 4 步近侧手之后画：俯冲团身时不会被小臂切掉一半 */
@@ -1861,13 +1889,15 @@ function drawFigure(br, flying) {
   /* 绳卷抱着：压在近侧手臂之上，三个姿态都完整可辨 */
   drawCoil([bc[0] + 3, bc[1] - 1], DET);
 
-  // 5) 头：耳 → 头 → 头第二层 → 眼
+  // 5) 头：耳 → 头（右上亮、左下暗的柔和渐变）→ 眼
   var hr = 12.6;   /* 长径 25.2×1.08 ≈ 27，按规格 */
   drawEars(hd, DET);
-  ctx.fillStyle = C_MAIN;
+  var hg = ctx.createRadialGradient(hd[0] + 4.5, hd[1] - 5, 1.5, hd[0] + 1, hd[1] + 1.5, hr + 3);
+  hg.addColorStop(0, C_HEAD_LO);
+  hg.addColorStop(0.55, '#1B2545');
+  hg.addColorStop(1, C_MAIN);
+  ctx.fillStyle = hg;
   ctx.beginPath(); ctx.arc(hd[0], hd[1], hr, 0, 6.283); ctx.fill();
-  ctx.fillStyle = C_HEAD2;
-  ctx.beginPath(); ctx.ellipse(hd[0] + 3.2, hd[1] + 1.2, 8.6 * DET, 9.0 * DET, 0, 0, 6.283); ctx.fill();
   ctx.fillStyle = C_COIL;
   ctx.beginPath(); ctx.arc(hd[0] + 2.4, hd[1] - 2.2, 2.4 * DET, 0, 6.283); ctx.fill();
   ctx.beginPath(); ctx.arc(hd[0] + 8.6, hd[1] - 2.0, 2.4 * DET, 0, 6.283); ctx.fill();
@@ -3124,6 +3154,23 @@ function drawHelp() {
   ctx.restore();
 }
 
+/* v0.7.9：真机上报错时，把第一行错误画在屏幕最下面，
+   截图就能直接定位，不用连调试器。正常运行永远看不到。 */
+function drawErrBanner() {
+  var txt = String(__err).split('\n')[0].slice(0, 90);
+  ctx.save();
+  ctx.setTransform(scaleK, 0, 0, scaleK, 0, 0);
+  ctx.fillStyle = 'rgba(120,10,10,0.86)';
+  ctx.fillRect(0, viewH - 96, VW, 96);
+  ctx.fillStyle = '#ffe3e3';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.font = fontSpec(36, 600);
+  ctx.fillText(txt, 20, viewH - 48, VW - 40);
+  ctx.restore();
+  ctx.textBaseline = 'alphabetic';
+}
+
 function drawLandscape() {
   ctx.save();
   ctx.setTransform(scaleK, 0, 0, scaleK, 0, 0);
@@ -3208,6 +3255,7 @@ function render() {
   if (S.state === 'paused' && !helpOpen) drawPaused();
   if (helpOpen) drawHelp();
   if (LAND) drawLandscape();
+  if (__err) drawErrBanner();
 }
 
 /* ------------------------------------------------------------------ 输入  */
@@ -3241,10 +3289,13 @@ function onDown(e) {
   if (S.eggOpen) return;                             // 开门进场动画期间不收输入
   if (S.state === 'egg') {                           // 大玩家页（页面坐标系）
     if (!eggFx.reveal) return;                       // v0.7.5：按钮没出现时不收任何点击（没有隐形热区）
-    var EB = eggBtns(), P = pagePt(e);
-    if (P) {
-      if (Math.abs(P.x - EB.replay.x) <= EB.replay.w / 2 && Math.abs(P.y - EB.replay.y) <= EB.replay.h / 2) { eggStartFx(0); return; }
-      if (Math.abs(P.x - EB.again.x) <= EB.again.w / 2 && Math.abs(P.y - EB.again.y) <= EB.again.h / 2) { S.state = 'title'; return; }
+    /* v0.7.9 修复：这里原写作 var P = pagePt(e)，var 会把整个函数里的 P
+       都变成这个局部变量，遮蔽全局主角对象 → 进关卡后每次按下都在 P.a
+       抛 TypeError，「点屏幕没有任何反应」。改名 pp。 */
+    var EB = eggBtns(), pp = pagePt(e);
+    if (pp) {
+      if (Math.abs(pp.x - EB.replay.x) <= EB.replay.w / 2 && Math.abs(pp.y - EB.replay.y) <= EB.replay.h / 2) { eggStartFx(0); return; }
+      if (Math.abs(pp.x - EB.again.x) <= EB.again.w / 2 && Math.abs(pp.y - EB.again.y) <= EB.again.h / 2) { S.state = 'title'; return; }
     }
     return;
   }
@@ -3298,9 +3349,50 @@ function onUp() {
   P.dive = false;
   Sfx.holdOff();
 }
-cv.addEventListener('pointerdown', function (e) { e.preventDefault(); onDown(e); });
-window.addEventListener('pointerup', function (e) { onUp(); });
-window.addEventListener('pointercancel', function () { onUp(); });
+/* v0.7.9 输入双通道：小红书 / 微信这类全屏 webview 会把画布上的长按、
+   拖动当成自己的手势（按住＝没有反应，或者弹出分享面板）。所以
+   ① 监听挂在 window 捕获阶段：画布上压了透明层也照样收到；
+   ② 触摸走 touchstart/touchend，并在 touchstart 里 preventDefault，
+      掐掉容器的长按菜单与滚动；
+   ③ pointer 与 touch 是同一根手指的两份投递，130 ms 内只认第一次。 */
+var lastDownAt = -1e9;
+function reqDown(e) {
+  var t = (window.performance && performance.now) ? performance.now() : Date.now();
+  if (t - lastDownAt < 130) return;
+  lastDownAt = t;
+  onDown(e || {});
+}
+function reqUp() {
+  lastDownAt = -1e9;
+  onUp();
+}
+function touchPt(e) {
+  var t = (e.changedTouches && e.changedTouches[0]) || (e.touches && e.touches[0]);
+  return t ? { clientX: t.clientX, clientY: t.clientY } : {};
+}
+cv.addEventListener('pointerdown', function (e) { e.preventDefault(); reqDown(e); }, { passive: false });
+cv.addEventListener('touchstart', function (e) {
+  if (e.cancelable) e.preventDefault();
+  if (e.touches && e.touches.length > 1) return;
+  reqDown(touchPt(e));
+}, { passive: false });
+window.addEventListener('pointerdown', function (e) {
+  if (e.target === cv) return;
+  if (e.pointerType === 'mouse' || !e.pointerType) return;   // 鼠标已经由画布处理
+  reqDown(e);
+}, { capture: true, passive: false });
+window.addEventListener('touchstart', function (e) {
+  if (e.target === cv) return;
+  if (e.cancelable) e.preventDefault();
+  if (e.touches && e.touches.length > 1) return;
+  reqDown(touchPt(e));
+}, { capture: true, passive: false });
+window.addEventListener('touchmove', function (e) { if (e.cancelable) e.preventDefault(); }, { passive: false });
+window.addEventListener('pointerup', function () { reqUp(); });
+window.addEventListener('pointercancel', function () { reqUp(); });
+window.addEventListener('touchend', function (e) { if (e.cancelable) e.preventDefault(); reqUp(); }, { passive: false });
+window.addEventListener('touchcancel', function () { reqUp(); });
+window.addEventListener('contextmenu', function (e) { e.preventDefault(); });
 // 切后台自动暂停，别让人回来发现已经摔了
 document.addEventListener('visibilitychange', function () {
   if (document.hidden) openPause();
@@ -3321,9 +3413,14 @@ function frame(now) {
   last = now;
   acc += dt;
   var guard = 0;
-  if (!window.__freeze && !LAND) {
-    while (acc >= DT && guard++ < 8) { step(DT); acc -= DT; }
-  } else { acc = 0; }
+  try {                                      // v0.7.9：物理报错也不许把整局冻住
+    if (!window.__freeze && !LAND) {
+      while (acc >= DT && guard++ < 8) { step(DT); acc -= DT; }
+    } else { acc = 0; }
+  } catch (e) {
+    acc = 0;
+    if (!__err) { __err = (e && e.stack) || String(e); window.__err = __err; }
+  }
   try { render(); } catch (e) { if (!__err) { __err = (e && e.stack) || String(e); window.__err = __err; } }
   requestAnimationFrame(frame);
 }
