@@ -56,6 +56,10 @@
    v0.6.5 主角换成 B 抱绳圆身小兽（彭玲玲选的方案）：只改 drawFigure 的造型与色值——
      圆身 + 两条耳朵 + 绳卷 3 个同心圆 + 暖边只压头顶与受光臂；骨架、三姿态坐标、
      握绳距 34、过渡 τ=0.038、坐板/钩位、判定与全部文案一个数没动。
+   v0.8.0 真机反馈「184 米过不去」：锚点间距上限 reachMax 0.92 → 0.82，
+     磁吸半径 GRAB_R 155 → 168（可达包线随半径一起重算）。原来最多有 14% 的
+     锚点贴着可达极限生成，松手窗口只有 16°（约 85 ms），手机上几乎无法稳定复现；
+     现在窗口回到 25°（约 135 ms），间距分布整体下移，手感与得分口径不变。
    全部画面由 Canvas 2D 代码绘制，不用任何外部图片 / 字体 / 音频文件。
    ========================================================================= */
 (function () {
@@ -336,7 +340,7 @@ var Sfx = (function () {
 var GRAV = 2000;
 var PUMP = 3100;
 var VMAX = 1520;
-var GRAB_R = 155;      // 磁吸半径（实测：122 时松手窗口只有 13°，太苛刻；155 时 25–60°）
+var GRAB_R = 168;      // 磁吸半径（实测：122 时松手窗口只有 13°，太苛刻；155 时 25–60°）
 var DIVE_MUL = 2.2;        // 空中俯冲：重力倍率
 var DIVE_BONUS = 14;       // 俯冲抓额外分
 var DIVE_VMAX = 2450;      // 俯冲时的总速度上限
@@ -594,10 +598,10 @@ function genAnchor(i) {
 
   // 留两个锚点摆动余量，再按可达包线收口 → P0「无解锚点」根治
   var reserve = (prev.mv ? prev.amp : 0) + amp;
-  var cap = reachMax(dy) * 0.92 - reserve;
+  var cap = reachMax(dy) * 0.82 - reserve;
   if (cap < 210) {
     dy = clamp(dy * 0.5, -30, 60); yRaw = prev.y + dy;
-    cap = reachMax(dy) * 0.92 - reserve;
+    cap = reachMax(dy) * 0.82 - reserve;
   }
   var gx = Math.min(gapT, cap);        // cap 已是「该高度差下的最远水平距离」
   if (gx < 205) { dy = clamp(dy, -20, 50); yRaw = prev.y + dy; gx = 215; }
