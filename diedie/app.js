@@ -278,36 +278,39 @@
 
   function drawTilePuck(px, py, r, type, opts) {
     opts = opts || {};
-    var sp = D.TILE_ANIMALS[type % D.TILE_ANIMALS.length];
     ctx.save();
     if (opts.alpha != null) ctx.globalAlpha *= opts.alpha;
+
+    var fs = r * 1.06;                     // 白底方框半边长，几乎占满一格
+    var fr = Math.max(6, r * 0.26);        // 圆角，保持方框感
     if (opts.shadow !== false) {
-      D.groundShadow(ctx, px + r * 0.10, py + r * 0.56, r * 0.92, r * 0.24, opts.covered ? 0.14 : 0.28);
+      D.groundShadow(ctx, px + r * 0.05, py + fs + r * 0.03, r * 0.84, r * 0.16, opts.covered ? 0.10 : 0.20);
     }
-    D.puckSide(ctx, px, py + r * 0.035, r, sp.fur2);
-    // 每张牌外围一圈正方形边框：包住整张牌，叠在一起也能看清各自边界
-    var fs = r * 1.10;                     // 方框半边长
-    var fy = py - r * 0.02;                // 方框中心（对齐整张牌）
-    var fr = Math.max(6, r * 0.28);        // 圆角，别太圆，保持方框感
-    var lwDark = Math.max(1.4, r * 0.045);
-    var lwFace = Math.max(2.6, r * 0.10);
+
+    // 白底方框（被压住的牌底色偏灰，一眼能看出不能点）
     ctx.beginPath();
-    D.roundRectPath(ctx, px - fs, fy - fs, fs * 2, fs * 2, fr);
-    ctx.lineWidth = lwDark;
-    ctx.strokeStyle = 'rgba(9,6,22,0.62)';
+    D.roundRectPath(ctx, px - fs, py - fs, fs * 2, fs * 2, fr);
+    ctx.fillStyle = opts.covered ? '#DCD5E8' : '#FFFBF1';
+    ctx.fill();
+    ctx.lineWidth = Math.max(1.6, r * 0.05);
+    ctx.strokeStyle = opts.covered ? 'rgba(92,84,120,0.55)' : 'rgba(56,42,94,0.42)';
     ctx.stroke();
-    var fi = fs - lwDark;
+    // 内侧一圈高光，像压出来的一张卡
+    var fi = fs - r * 0.065;
     ctx.beginPath();
-    D.roundRectPath(ctx, px - fi, fy - fi, fi * 2, fi * 2, Math.max(4, fr - lwDark));
-    ctx.lineWidth = lwFace;
-    ctx.strokeStyle = opts.covered ? 'rgba(124,116,152,0.82)' : 'rgba(255,241,213,0.95)';
+    D.roundRectPath(ctx, px - fi, py - fi, fi * 2, fi * 2, Math.max(4, fr - r * 0.065));
+    ctx.lineWidth = Math.max(1, r * 0.028);
+    ctx.strokeStyle = opts.covered ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.90)';
     ctx.stroke();
-    D.drawTileAnimal(ctx, type, px, py - r * 0.085, r);
-    D.gloss(ctx, px, py - r * 0.085, r, 0.22);
+
+    // 动物整只收进方框里：耳朵、胎毛都不出框
+    var k = 0.78;
+    D.drawTileAnimal(ctx, type, px, py + r * 0.245 * k, r * k);
+
     if (opts.covered) {
       ctx.beginPath();
-      ctx.arc(px, py - r * 0.085, r, 0, TAU);
-      ctx.fillStyle = 'rgba(12,8,30,0.46)';
+      D.roundRectPath(ctx, px - fs, py - fs, fs * 2, fs * 2, fr);
+      ctx.fillStyle = 'rgba(14,9,34,0.30)';
       ctx.fill();
     }
     ctx.restore();
