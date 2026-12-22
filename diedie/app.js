@@ -286,12 +286,18 @@
     }
     D.puckSide(ctx, px, py + r * 0.035, r, sp.fur2);
     ctx.beginPath();
-    ctx.arc(px, py - r * 0.085, r * 1.005, 0, TAU);
-    ctx.lineWidth = Math.max(1.2, r * 0.085);
-    ctx.strokeStyle = 'rgba(11,7,28,0.45)';
+    ctx.arc(px, py - r * 0.085, r * 1.01, 0, TAU);
+    ctx.lineWidth = Math.max(1.6, r * 0.11);
+    ctx.strokeStyle = 'rgba(9,6,22,0.62)';
     ctx.stroke();
     D.drawTileAnimal(ctx, type, px, py - r * 0.085, r);
     D.gloss(ctx, px, py - r * 0.085, r, 0.22);
+    // 每张牌一圈边框，叠在一起时也能看清各自轮廓
+    ctx.beginPath();
+    ctx.arc(px, py - r * 0.085, r * 0.925, 0, TAU);
+    ctx.lineWidth = Math.max(2, r * 0.085);
+    ctx.strokeStyle = opts.covered ? 'rgba(150,142,178,0.55)' : 'rgba(255,243,219,0.9)';
+    ctx.stroke();
     if (opts.covered) {
       ctx.beginPath();
       ctx.arc(px, py - r * 0.085, r, 0, TAU);
