@@ -98,13 +98,24 @@
         稳抓档（不给贴抓分），手指什么时候离开都掉不下去；超出射程才退回旧的「荡一下」。
      点按跳成功率 190/190（100 个种子 × 两个时刻），连续点按 160/160；
      自动驾驶 __sim 90 秒：519/511/525/543/539 → 523/525/503/544/532 米，卡死 0。
-   全部画面由 Canvas 2D 代码绘制，不用任何外部图片 / 字体 / 音频文件。
+   v0.9.1 百人试玩（1000 局 / 40,376 次点按）两条 P1，都在点按判定：
+     1) 点按被判成横划（9.64%）：横划门槛 34 px / 1.4 倍 → 48 px / 2.0 倍，且总横移不足
+        72 px 一律不算横划；不到 72 px 的拖动全部按点按跳（手势之间不留死区）；
+     2) 点按被判成上划甩出（1.47%，226 次全部摔死）：上甩门槛 40 px / 0.34 s →
+        110 px / 0.22 s、横向不超过竖直的 0.45 倍；再加安全网：抬手时按弹道预测
+        前三个锚点一个都够不着（<1.22R）的甩出，自动降级为点按跳，
+        只有「≥160 px、≤160 ms、几乎纯竖直」的用力一甩才保留摔的风险；
+     3) 开局头 0.4 s 忽略一切抬手（容器补发/回放的事件不会让人自己往前跳）；
+     4) P2：轻松档标签从「最佳」行挪到右下角（1440×900 与里程数字重叠）、
+        标题主按钮在 320 宽下高度补到 ≥44 CSS px、帮助页注明上甩有掉的风险、
+        标题页右下角显示版本号（确认手上是哪一版，不用猜缓存）。
    ========================================================================= */
 (function () {
 'use strict';
 
 /* ---------------------------------------------------------------- 基础工具 */
 var VW = 1080;
+var VER = 'v0.9.1';            // v0.9.1：标题页右下角常驻，用来确认手上是不是最新版
 var cv = document.getElementById('c');
 var ctx = cv.getContext('2d', { alpha: false });
 
@@ -397,8 +408,8 @@ var DIVE_TAP = 0.42;       // 空中点一下＝俯冲多久
 /* v0.8.2：只有「明确往上快速一划」才算甩出；手指任何别的走位都只当点一下。
    真机上点按时指尖常常滑十几到几十像素（v0.8.1 的 30 px 四向阈值会把它误判成划，
    点一下就飞出去摔死），所以：方向必须向上、距离 46 px 起、时间 0.34 s 内。 */
-var SWIPE_UP = 40;         // v0.8.3：46 → 40（点按容错更大；仍比指尖抖动大得多）
-var SWIPE_T = 340;         // 而且要在 0.34 s 内划完
+var SWIPE_UP = 110;        // v0.9.1：40 → 110。粗手点按的指尖抖动 20–60 px，旧值直接把点按判成甩出
+var SWIPE_T = 220;         // v0.9.1：0.34 s → 0.22 s（拖泥带水的不算甩）
 var SWIPE_FAR = 320;       // 单次指针位移超过这个数＝坐标异常（webview 会报 0 或设备像素），不当划
 var SWIPE_D = SWIPE_UP;    // 兼容旧调试脚本的名字
 /* v0.9.0 · 手势三分（彭玲玲：「左右根据手指方向荡」＋「点一下跳到下一根」）：
@@ -406,11 +417,13 @@ var SWIPE_D = SWIPE_UP;    // 兼容旧调试脚本的名字
    · 竖直向上 ≥40 px、0.34 s 内＝甩出去（旧口径不动）；
    · 其余短按＝点按跳：下一根在 400 px 内就直接跳过去抓住，超出范围退回「荡一下」；
    · 拖动 ≥48 px 又不属于上面三种＝不动作（不当点按，防止拖页面误跳）。 */
-var SWIPE_SIDE = 34;       // 横向划一次至少走 34 px（真机点按抖动 10–20 px，不会误判）
-var SIDE_DOM = 1.4;        // 横向位移要大于竖直的 1.4 倍才算横划
+var SWIPE_SIDE = 48;       // v0.9.1：34 → 48，横向每走 48 px 发一次力
+var SIDE_DOM = 2.0;        // v0.9.1：1.4 → 2.0，横向要压过竖直两倍才算横划
+var SIDE_MIN = 72;         // v0.9.1：横划总位移至少 72 px 才成立；不到就按点按处理
 var SIDE_KICK = 520;       // 横划一次给的切向冲量上限（px/s；≈一次点按的 0.9 倍，划得越远越接近它）
 var SIDE_CD = 0.14;        // 两次横向发力最短间隔
-var TAP_DRAG = 48;         // 抬手时总位移超过 48 px 的拖动不算点按
+var TAP_DRAG = 72;         // v0.9.1：48 → 72。不到 72 px 的拖动（斜的、短的、抖的）一律按点按跳，
+                           //           手势之间不再留「判不出、没反应」的死区
 var JUMP_RANGE = 600;      // 点按跳：相邻两根的间距在 600 px 内就直接跳过去抓住（实测锚距 ≤ 488）
 var JUMP_CD = 0.16;        // 两次点按跳最短间隔
 var HANG_LEN = 250;        // 跳过去后停在锚点下方 250 px（绳子最短长度，抓住即绷紧）
@@ -917,6 +930,16 @@ function releaseQuality() {
   if (pr.best <= GRAB_R * TUNE.SWEET_R) return 0;
   if (pr.best <= GRAB_R * 0.9) return 1;
   return 2;
+}
+
+/* v0.9.1 · 甩出前的安全网：按当前速度这条弹道，前三个锚点一个都擦不到
+   （连 1.22R 的擦边补抓都够不着），这一甩必摔。返回 true 时上层把它降级成点按跳。 */
+function releaseWillMiss() {
+  var R = GRAB_R * 1.22;
+  for (var i = S.cur + 1; i <= S.cur + 3 && i < A.length; i++) {
+    if (predictBest(A[i]).best <= R) return false;
+  }
+  return true;
 }
 
 /* v0.9.0 · 输入日志：容器里定位「一开局自己跳」用。只留最近 60 条，不占包体。 */
@@ -2426,9 +2449,11 @@ function menuBtns(f) {
   };
 }
 /* 标题页两颗按钮（E）：开始 / 今日一局；通关 ≥1 次后多一颗「大玩家」 */
+/* v0.9.1：触控高度下限 44 CSS px（320 宽时原来主按钮只有 39 px） */
+function minBtnH() { return Math.round(44 * VW / Math.max(1, cssW)); }
 function titleBtns() {
   var u = uiScale();
-  var h = Math.round(132 * u);
+  var h = Math.max(Math.round(132 * u), minBtnH());
   var y = viewH * 0.60;
   var B = {
     play: { x: VW / 2, y: y, w: 480, h: h },
@@ -2467,11 +2492,13 @@ function hitRect(e, cx, cy, w, h) {
 /* v0.8.3：档位入口。标题页一个小开关；死亡面板掉了 3 次才出「试试轻松档」。 */
 function modeBtn() {
   var u = uiScale();
-  return { x: VW / 2, y: viewH * 0.523, w: Math.round(430 * u), h: Math.round(88 * u) };
+  /* v0.9.1：矮窗（桌面 720 高，viewH≈608）上 0.523 会和「开始」压在一起，往上一档并让出提示行 */
+  var y = (viewH < 900) ? viewH * 0.49 : viewH * 0.523;
+  return { x: VW / 2, y: y, w: Math.round(430 * u), h: Math.round(88 * u) };
 }
 function deadEasyBtn() {
   var u = uiScale();
-  return { x: VW / 2, y: viewH * 0.752, w: Math.round(640 * u), h: Math.round(104 * u) };
+  return { x: VW / 2, y: viewH * 0.752, w: Math.round(640 * u), h: Math.max(Math.round(104 * u), minBtnH()) };
 }
 
 function drawBtn(b, kind) {
@@ -2521,6 +2548,9 @@ function drawHUD() {
   var top = safeTopL + 22;
   var playing = S.state === 'play';
   var hk = EASY ? 1.1 : 1;   // v0.8.3：轻松档 HUD 放大 10%，远一点、老一点也看得清
+  /* v0.9.1：矮窗（桌面 720/900 高，viewH<1000）整体缩到 0.72，字和字之间不再互相压 */
+  var sk = (viewH < 1000) ? 0.72 : 1;
+  hk *= sk;
   // 距离
   if (playing) {
     if (S.daily) {
@@ -2552,7 +2582,7 @@ function drawHUD() {
       }
       // 当前段名常驻左下角，不用等跨段才看得到
       ctx.textAlign = 'left';
-      ctx.font = fontSpec(36, 600);
+      ctx.font = fontSpec(Math.round(36 * sk), 600);
       ctx.fillStyle = 'rgba(255,226,170,0.68)';
       ctx.fillText('第 ' + (S.segK + 1) + ' 段 · ' + segName(S.segK), pad, viewH - safeBotL - 26);
       ctx.textAlign = 'center';
@@ -2561,7 +2591,7 @@ function drawHUD() {
     // D · 灯门：第 8 段顶部常驻「尽头·灯门 n/15」＋ 一排 15 盏灯
     if (S.segK >= 7) {
       ctx.textAlign = 'center';
-      ctx.font = fontSpec(42, S.eggLamps > 0 ? 700 : 500);
+      ctx.font = fontSpec(Math.round(42 * sk), S.eggLamps > 0 ? 700 : 500);
       ctx.fillStyle = S.eggLamps > 0 ? '#ffd98a' : 'rgba(255,255,255,0.56)';
       ctx.fillText('尽头 · 灯门 ' + S.eggLamps + '/' + TUNE.EGG_STREAK, VW / 2, top + 260);
       var lx0 = VW / 2 - 13 * 26;
@@ -2585,7 +2615,7 @@ function drawHUD() {
     ctx.fillText('得分 ' + Math.floor(S.score * scoreK), pad, top + 40);
     ctx.font = fontSpec(Math.round(42 * hk), 500);
     ctx.fillStyle = 'rgba(255,255,255,0.58)';
-    ctx.fillText('最佳 ' + Math.floor(S.best) + ' m' + (EASY ? ' · 轻松档' : ''), pad, top + 94);
+    ctx.fillText('最佳 ' + Math.floor(S.best) + ' m', pad, top + 94);   // v0.9.1：轻松档标签挪到右下角，不再压里程
 
     // A4 · 连击与当前倍率常驻
     var ms = S.mult;
@@ -2593,7 +2623,7 @@ function drawHUD() {
     ctx.fillStyle = ms >= 2 ? '#ffd45e' : 'rgba(255,255,255,0.92)';
     ctx.fillText('连击 ' + S.combo + ' · ×' + ms.toFixed(1), pad, top + 152);
     if (S.ringT > 0) {
-      ctx.font = fontSpec(40, 600);
+      ctx.font = fontSpec(Math.round(40 * sk), 600);
       ctx.fillStyle = '#ffd66e';
       ctx.fillText('穿环 ×1.6', pad, top + 200);
     }
@@ -2606,15 +2636,23 @@ function drawHUD() {
   // 开局提示（前三个锚点内讲清两个动作）
   if (S.state === 'play' && S.grabs < 3) {
     ctx.textAlign = 'center';
-    ctx.font = fontSpec(45, 600);
+    ctx.font = fontSpec(Math.round(45 * sk), 600);
     ctx.globalAlpha = 0.88 + 0.12 * Math.sin(S.time * 3);
     ctx.fillStyle = '#fff';
-    ctx.fillText('点一下：跳到下一根并抓稳', VW / 2, viewH - safeBotL - 300);
-    ctx.font = fontSpec(42, 500);
+    ctx.fillText('点一下：跳到下一根并抓稳', VW / 2, viewH - safeBotL - (viewH < 1000 ? 190 : 300));
+    ctx.font = fontSpec(Math.round(42 * sk), 500);
     ctx.globalAlpha *= 0.9;
     ctx.fillStyle = 'rgba(200,228,255,0.96)';
-    ctx.fillText('左右划：按方向荡 · 往上划：甩出去', VW / 2, viewH - safeBotL - 204);
+    ctx.fillText('左右划：按方向荡 · 往上划：甩出去（够不着会掉）', VW / 2, viewH - safeBotL - (viewH < 1000 ? 120 : 204));
     ctx.globalAlpha = 1;
+  }
+  // v0.9.1：轻松档标签（原来接在「最佳」那行后面，1440×900 会压到中间的里程数字）
+  if (EASY && playing) {
+    ctx.textAlign = 'right';
+    ctx.font = fontSpec(38, 600);
+    ctx.fillStyle = 'rgba(255,214,140,0.85)';
+    ctx.fillText('轻松档', VW - 42, viewH - safeBotL - 150);
+    ctx.textAlign = 'left';
   }
   ctx.restore();
 }
@@ -2655,10 +2693,12 @@ function drawTitle() {
   ctx.fillText('屋顶与森林', VW / 2, viewH * 0.355);
   ctx.font = fontSpec(Math.round(42 * u), 500);
   ctx.fillStyle = 'rgba(255,255,255,0.72)';
-  ctx.fillText('点一下跳下一根 · 左右划荡 · 往上划甩出', VW / 2, viewH * 0.425);
-  ctx.font = fontSpec(Math.round(42 * u), 600);
-  ctx.fillStyle = 'rgba(255,214,140,0.88)';
-  ctx.fillText('金色那段划出去，落点最准', VW / 2, viewH * 0.485);
+  ctx.fillText('点一下跳下一根 · 左右划荡 · 往上划甩出（会掉）', VW / 2, viewH * 0.425);
+  if (viewH >= 900) {                       // v0.9.1：矮窗省略这一行，给档位开关让位
+    ctx.font = fontSpec(Math.round(42 * u), 600);
+    ctx.fillStyle = 'rgba(255,214,140,0.88)';
+    ctx.fillText('金色那段划出去，落点最准', VW / 2, viewH * 0.485);
+  }
 
   // v0.8.3：档位开关（标准 / 轻松）。轻松档＝窗口更宽、速度 0.9 倍、得分 ×0.8
   drawPill(modeBtn(), EASY ? '轻松档 · 开' : '轻松档 · 关', !!EASY, u);
@@ -2682,6 +2722,11 @@ function drawTitle() {
     ctx.font = fontSpec(Math.round(40 * u), 600);
     ctx.fillText('最远到过：' + RANK.name + ' · ' + RANK.m + ' 米', VW / 2, baseY + B.daily.h / 2 + Math.round(112 * u));
   }
+  // v0.9.1：版本号常驻右下角 —— 手机上是不是最新版，一眼就能确认，不用猜缓存
+  ctx.textAlign = 'right';
+  ctx.font = fontSpec(30, 500);
+  ctx.fillStyle = 'rgba(255,255,255,0.42)';
+  ctx.fillText(VER, VW - 30, viewH - safeBotL - 18);
   ctx.restore();
 }
 
@@ -3362,7 +3407,8 @@ function drawHelp() {
   var lines = [
     '在绳上点一下：跳到下一根，落点自动抓稳',
     '左右划：按手指方向荡，划得越远力越大',
-    '往上划一下：沿切线甩出去',
+    '往上划一下：甩出去（有风险，够不着会掉）',
+    '只想稳稳往前：点一下跳到下一根，永远不会掉',
     '金色那段 = 现在划就能抓到，正中箭头最准',
     '空中点一下：俯冲压一下（抓取变难）',
     '金环被压低：俯冲穿过去，这一段的分 ×1.6',
@@ -3589,21 +3635,31 @@ function onUp() {
   if (S.state !== 'play' || S.eggOpen) { P.holding = false; Sfx.holdOff(); press = null; return; }
   var pr = press;
   press = null;
+  if (pr) pr.dur = ((window.performance && performance.now) ? performance.now() : Date.now()) - (pr.t0 || 0);
   /* v0.9.0：只认「有配对按下」的抬手。容器（小红书 webview）常把一次触摸投递成
      pointerup + touchend + 容器的补发事件，甚至在没有按下时补一个 up；
      旧代码把每一次 up 都当「点一下」，于是人自己一路荡到第 2 段。 */
   if (!pr) { logInput('upIgnored'); P.holding = false; Sfx.holdOff(); return; }
   if (P.a) {
+    /* v0.9.1 · 开局保护：刚重置的头 0.4 s 只认「开始」，容器补发/回放的按下-抬起
+       在这一段里一律不动作（「一进游戏自己往前跳」的兜底）。 */
+    if (S.time < 0.4 && S.cur === 0 && S.grabs === 0) { P.holding = false; Sfx.holdOff(); logInput('startGuard'); return; }
     var upMvy = (typeof pr.ly === 'number' && typeof pr.y === 'number') ? (pr.y - pr.ly) : 0;  // 上移量
-    var swipeUp = pr.swipe && !pr.bad && upMvy >= SWIPE_UP * 0.6;
-    if (swipeUp) { swipeN++; doRelease(); logInput('release', { up: Math.round(upMvy) }); }
+    var swipeUp = pr.swipe && !pr.bad && upMvy >= SWIPE_UP * 0.8;
+    if (swipeUp) {
+      /* v0.9.1 · 安全网：不是「非常用力的一甩」（≥160 px、≤160 ms、几乎纯竖直），
+         而且弹道一个锚点都够不着 —— 就按点按跳处理。点按永远不会把人弄掉。 */
+      var veryHard = upMvy >= 160 && (pr.dur || 0) <= 160 && Math.abs(pr.lx - pr.x) <= Math.abs(upMvy) * 0.2;
+      if (!veryHard && releaseWillMiss()) { tapAction(); logInput('swipeAsTap', { up: Math.round(upMvy) }); }
+      else { swipeN++; doRelease(); logInput('release', { up: Math.round(upMvy) }); }
+    }
     else if (pr.sideN > 0) { logInput('sideEnd', { n: pr.sideN }); }        // 横划已经发过力，抬手不再跳
     else {
+      /* v0.9.1：横划没成立、上甩没成立，剩下的全按点按跳 —— 手势之间不再有
+         「点了没反应」的死区（斜划、短横划、长按抖动都算点按，跳是安全动作）。 */
       var tot = Math.sqrt((pr.lx - pr.x) * (pr.lx - pr.x) + (pr.ly - pr.y) * (pr.ly - pr.y));
-      if (pr.bad || tot <= TAP_DRAG) {
-        tapAction();
-        logInput('tap', { bad: !!pr.bad, tot: Math.round(tot) });
-      } else logInput('dragIgnored', { tot: Math.round(tot) });
+      tapAction();
+      logInput(tot > TAP_DRAG ? 'tapDrag' : 'tap', { bad: !!pr.bad, tot: Math.round(tot) });
     }
   }
   P.holding = false;
@@ -3632,12 +3688,13 @@ function onMove(e) {
      上划（|dx| 不超过 |dy| 的 1.2 倍）＝甩出；
      横划（|dx| 压过 |dy| 的 1.4 倍）＝按手指方向给切向力，每走 SWIPE_SIDE 发一次，抬手不跳；
      都没到＝点按，抬手时再判。 */
-  if (dt0 <= SWIPE_T && dy <= -SWIPE_UP && Math.abs(dx) <= Math.abs(dy) * 1.2) {
+  if (dt0 <= SWIPE_T && dy <= -SWIPE_UP && Math.abs(dx) <= Math.abs(dy) * 0.45) {
     press.swipe = true;
     logInput('swipeUp', { dx: Math.round(dx), dy: Math.round(dy) });
     return;
   }
   if (dt0 > 520) return;
+  if (Math.abs(dx) < SIDE_MIN) return;                       // v0.9.1：横向没走够 72 px 不算横划
   if (Math.abs(dx) <= Math.abs(dy) * SIDE_DOM) return;
   var since = x - press.slsx;
   if (typeof press.slsx !== 'number' || Math.abs(since) < SWIPE_SIDE) return;
@@ -3740,6 +3797,7 @@ window.__game = { S: S, P: P, A: A, reset: reset, step: step, themeAt: themeAt,
   ui: function () { return { land: LAND, help: helpOpen, helpReturn: helpReturn,
     mute: muteBtn(), helpBtn: helpBtn(), menu: menuBtns(), title: titleBtns() }; } };
 window.__reach = reachMax;
+window.__ver = function () { return VER; };
 /* v0.7.0 灯门 / 大玩家 自检接口 */
 window.__egg = {
   state: function () {
