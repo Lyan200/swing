@@ -85,6 +85,19 @@
      34–40 岁 80 → 102 米、60–70 岁 45 → 60 米；轻松档中位 126 米、首局 112 米。
      年轻档因为跳距变短，19–22 岁 265 → 195 米 —— 这是拿年轻高手的距离换中老年上手。
      数值口径：核心里所有判定、分数、彩蛋规则照旧；轻松档只是把窗口放宽、时间放慢。
+   v0.9.0 真机反馈四条（彭玲玲 12-22 录屏：一进游戏自己就跳到第 2 段、点按会掉，
+   以及「秋千上的还是人」和「左右要跟手指方向荡」）：
+     1) 主角换回人形「兜帽旅人小孩」（v0.6.3 的绘制），骨架 / 三姿态 / 握绳距 / 坐板 / 钩点不动；
+     2) 开局静止：reset 不再给 vx=320；挂在绳上时 tryGrab 不再「摆过去也算抓住」，
+        自动抓取只保留在主动松手后 0.16 s 的擦边补抓窗口；没有配对按下的 onUp 一律忽略。
+        验收：点开始后不碰屏幕 30 秒，得分 / 距离 / 段位全为 0，HUD 停在「第 1 段」；
+     3) 手势三分：左右划（|dx| ≥ 1.4|dy|，每 34 px 发一次）＝按手指方向给切向冲量，
+        幅度跟划动距离挂钩（40–140 px → 0.55–1.0 倍，封顶 520 px/s），抬手不跳；
+        上划 ≥40 px / 0.34 s 内＝沿切线甩出；其余短按＝点按；
+     4) 点按＝跳到下一根并抓稳：相邻锚距 ≤600 px 时按弹道飞过去，到点无条件吸附，
+        稳抓档（不给贴抓分），手指什么时候离开都掉不下去；超出射程才退回旧的「荡一下」。
+     点按跳成功率 190/190（100 个种子 × 两个时刻），连续点按 160/160；
+     自动驾驶 __sim 90 秒：519/511/525/543/539 → 523/525/503/544/532 米，卡死 0。
    全部画面由 Canvas 2D 代码绘制，不用任何外部图片 / 字体 / 音频文件。
    ========================================================================= */
 (function () {
@@ -388,6 +401,19 @@ var SWIPE_UP = 40;         // v0.8.3：46 → 40（点按容错更大；仍比�
 var SWIPE_T = 340;         // 而且要在 0.34 s 内划完
 var SWIPE_FAR = 320;       // 单次指针位移超过这个数＝坐标异常（webview 会报 0 或设备像素），不当划
 var SWIPE_D = SWIPE_UP;    // 兼容旧调试脚本的名字
+/* v0.9.0 · 手势三分（彭玲玲：「左右根据手指方向荡」＋「点一下跳到下一根」）：
+   · 横向占优的划动＝往那一侧发力荡（一次 34 px 起，冲量跟距离挂钩，有 0.14 s 冷却）；
+   · 竖直向上 ≥40 px、0.34 s 内＝甩出去（旧口径不动）；
+   · 其余短按＝点按跳：下一根在 400 px 内就直接跳过去抓住，超出范围退回「荡一下」；
+   · 拖动 ≥48 px 又不属于上面三种＝不动作（不当点按，防止拖页面误跳）。 */
+var SWIPE_SIDE = 34;       // 横向划一次至少走 34 px（真机点按抖动 10–20 px，不会误判）
+var SIDE_DOM = 1.4;        // 横向位移要大于竖直的 1.4 倍才算横划
+var SIDE_KICK = 520;       // 横划一次给的切向冲量上限（px/s；≈一次点按的 0.9 倍，划得越远越接近它）
+var SIDE_CD = 0.14;        // 两次横向发力最短间隔
+var TAP_DRAG = 48;         // 抬手时总位移超过 48 px 的拖动不算点按
+var JUMP_RANGE = 600;      // 点按跳：相邻两根的间距在 600 px 内就直接跳过去抓住（实测锚距 ≤ 488）
+var JUMP_CD = 0.16;        // 两次点按跳最短间隔
+var HANG_LEN = 250;        // 跳过去后停在锚点下方 250 px（绳子最短长度，抓住即绷紧）
 var VMAX = 1520;
 var GRAB_R = 168;      // 磁吸半径（实测：122 时松手窗口只有 13°，太苛刻；155 时 25–60°）
 /* v0.8.3 · 轻松档（百人试玩：34 岁以上断崖，靠放宽窗口而不是改玩法）
@@ -469,6 +495,10 @@ var eggHiddenNow = false;                       // 本页是否在正常那一�
 var P = { x: 0, y: 253, vx: 0, vy: 0, a: null, ropeLen: 290, holding: false, ang: 0, holdT: 0, dive: false, diveT: 0 };
 /* v0.8.1：点按状态。tapCd＝这一下点完的冷却，tapFx＝金环脉冲剩余时间，tapN＝本局点了几下 */
 var tapCd = 0, tapFx = 0, tapN = 0, swipeN = 0;   // swipeN＝本局靠「往上划」甩出几次
+/* v0.9.0：点按跳 / 横划 / 输入日志 */
+var jumpT = 0, jumpI = -1, jumpN = 0, jumpHitN = 0;   // 跳向下一根的剩余时间、目标序号、次数
+var sideCd = 0, grabCd = 0, jumpCd = 0;              // 横划冷却 / 抓取后的静默 / 点按跳冷却
+var inputLog = [];                                   // 最近 60 条输入判定（容器里定位用）
 var camX = 0, camY = 0, camTY = 0;
 var shake = 0, flash = 0;
 var helpOpen = false, helpReturn = 'play';
@@ -743,9 +773,14 @@ function reset(seed, daily) {
   S.eggLamps = 0; S.eggOpen = false; S.eggSlow = 0; S.eggBlack = 0;
   S.eggHidden = false; S.eggDrops = 0; S.eggBad = 0; S.eggRun = null;
   timeScale = 1; eggFx.on = false; eggFx.t = 0;
-  P.x = 0; P.y = 290; P.vx = 320; P.vy = 0; P.a = A[0]; P.ropeLen = 290;
+  /* v0.9.0：开局静止。v0.8.3 这里给的是 vx=320，等于一进游戏就白送一次摆动，
+     没人碰屏幕也会自己荡、自己吃距离分、自己在 tryGrab 里抓住下一根（她录屏里
+     「点开始后没碰屏幕，0→30 分、自己跳到第 2 段」就是这条）。 */
+  P.x = 0; P.y = 290; P.vx = 0; P.vy = 0; P.a = A[0]; P.ropeLen = 290;
   P.holding = false; P.ang = 0; P.holdT = 0;
-  tapCd = 0; tapFx = 0; tapN = 0;
+  tapCd = 0; tapFx = 0; tapN = 0; swipeN = 0;
+  jumpT = 0; jumpI = -1; jumpN = 0; jumpHitN = 0; sideCd = 0; grabCd = 0; jumpCd = 0;
+  inputLog.length = 0;
   P.dive = false; P.diveT = 0;
   camX = P.x - VW * 0.34; camY = P.y - viewH * 0.52; camTY = camY;
   parts.length = 0; boards.length = 0; lastTheme = -1;
@@ -842,15 +877,20 @@ function grabAnchor(a, idx, d, dTier) {
     S.ringT = 0;                 // 穿环加成到这里为止（到下一次跨段就清掉）
     Sfx.seg(k);
   }
+  grabCd = 0.12;                 // v0.9.0：抓上后 0.12 s 内不再自动吸，杜绝「一帧连抓几根」
+  logInput('grab', { i: idx, tier: tier, d: Math.round(d) });
 }
 grabAnchor._last = undefined;
 
 /* 自由飞行时判定；挂在绳上摆过下一个锚点也判定（修 P1「擦着锚点过去」）。
    俯冲中抓取半径 ×0.7（C：更难抓），这是第二条路线的代价。 */
 function tryGrab() {
+  if (grabCd > 0) return false;      // v0.9.0：刚抓上的一小段静默，防止连抓跨段
   var R = GRAB_R * ((P.dive && P.diveT >= TUNE.DIVE_MIN_T) ? TUNE.DIVE_GRAB_K : 1);
   var vm = Math.sqrt(P.vx * P.vx + P.vy * P.vy);
-  for (var i = S.cur + 1; i <= S.cur + 3 && i < A.length; i++) {
+  /* v0.9.0：挂在绳上只吸「下一根」；空中才向前看三根（跨段时不会一帧跳几根）。 */
+  var iMax = P.a ? S.cur + 1 : S.cur + 3;
+  for (var i = S.cur + 1; i <= iMax && i < A.length; i++) {
     var a = A[i];
     var dx = P.x - a.x, dy = P.y - a.y;
     var d = Math.sqrt(dx * dx + dy * dy);
@@ -877,6 +917,66 @@ function releaseQuality() {
   if (pr.best <= GRAB_R * TUNE.SWEET_R) return 0;
   if (pr.best <= GRAB_R * 0.9) return 1;
   return 2;
+}
+
+/* v0.9.0 · 输入日志：容器里定位「一开局自己跳」用。只留最近 60 条，不占包体。 */
+function logInput(kind, o) {
+  var e = { k: kind, t: Math.round(S.time * 1000) / 1000, cur: S.cur, seg: S.segK };
+  if (o) for (var q in o) e[q] = o[q];
+  inputLog.push(e);
+  if (inputLog.length > 60) inputLog.shift();
+}
+
+/* v0.9.0 · 点按跳：算出到「下一根锚点下方 HANG_LEN」的弹道，落到就抓稳。
+   不受松手档判定影响（贴抓判定只留给上划甩出那条线）。 */
+function jumpToNext(tgt) {
+  var hx = tgt.x, hy = tgt.y + HANG_LEN;
+  var dx = hx - P.x, dy = hy - P.y;
+  var dist = Math.sqrt(dx * dx + dy * dy) || 1;
+  var T = clamp(dist / 760, 0.34, 0.66);
+  // 板留在原锚点上荡空（和甩出同一个视觉）
+  var a = P.a, adx = P.x - a.x, ady = P.y - a.y, aL = Math.sqrt(adx * adx + ady * ady) || 1;
+  var av = (P.vx * (-ady / aL) + P.vy * (adx / aL)) / P.ropeLen;
+  boards.push({ a: a, L: P.ropeLen, ang: Math.atan2(adx, ady), av: av, t: 0 });
+  if (boards.length > 6) boards.shift();
+  P.a = null; P.holding = false; P.dive = false; P.diveT = 0; S.nearGap = 1e9;
+  P.vx = dx / T;
+  P.vy = (dy - 0.5 * GRAV * T * T) / T;
+  jumpT = T; jumpI = S.cur + 1; jumpN++;
+  jumpCd = JUMP_CD; tapCd = JUMP_CD; tapFx = 0.26;
+  if (!autopilot) Sfx.tap();
+  logInput('jump', { to: jumpI, dist: Math.round(dist), T: Math.round(T * 1000) / 1000 });
+  return true;
+}
+/* 点按统一入口：下一根在 JUMP_RANGE 内＝跳过去抓住；超出范围退回旧口径「荡一下」。 */
+function tapAction() {
+  if (S.state !== 'play' || !P.a || jumpCd > 0) return false;   // 飞行中 P.a 为空，落点后 0.16 s 内不连跳
+  var tgt = A[S.cur + 1];
+  if (!tgt) return false;
+  /* 判「够不够得着」用两根锚点的间距，不用「人此刻离落点多远」：
+     人正在后摆（离下一根可能 600+ px）时点一下也该跳，否则同一局面时灵时不灵。 */
+  var a0 = A[S.cur];
+  var gap = Math.sqrt((tgt.x - a0.x) * (tgt.x - a0.x) + (tgt.y - a0.y) * (tgt.y - a0.y));
+  if (gap <= JUMP_RANGE) return jumpToNext(tgt);    // 点按跳不吃 pump 的 0.22 s 冷却
+  return pumpOnce();               // 超出直接跳的射程：老口径荡一下（点按永远不会把人弄掉）
+}
+/* v0.9.0 · 横划发力：按手指方向给一次切向冲量，幅度跟划动距离挂钩（封顶 SIDE_KICK）。 */
+function sideKick(dir, dist) {
+  if (S.state !== 'play' || !P.a || sideCd > 0) return false;
+  var a = P.a;
+  var dx = P.x - a.x, dy = P.y - a.y, L = Math.sqrt(dx * dx + dy * dy) || 1;
+  var tx = -dy / L, ty = dx / L;
+  var sg = (tx * dir >= 0) ? 1 : -1;             // 让冲量的水平分量跟手指同向
+  var vt0 = P.vx * tx + P.vy * ty;
+  /* 幅度跟划动距离挂钩：34 px 起给 0.55，140 px 及以上封顶；
+     再乘一个「离速度上限还有多远」的系数，连划也不会把摆幅堆到失控。 */
+  var kick = SIDE_KICK * clamp(Math.abs(dist) / 140, 0.55, 1) * clamp(1 - Math.abs(vt0) / VMAX, 0.2, 1);
+  P.vx += tx * sg * kick;
+  P.vy += ty * sg * kick;
+  sideCd = SIDE_CD; tapFx = 0.2; tapN++;
+  if (!autopilot) Sfx.tap();
+  logInput('side', { dir: dir, px: Math.round(dist), kick: Math.round(kick) });
+  return true;
 }
 
 /* v0.8.1 · 点一下＝荡一下：一次点按给一次切向冲量。
@@ -1084,6 +1184,9 @@ function step(dt) {
     if (autopilot) autoThink();
     if (tapCd > 0) tapCd = Math.max(0, tapCd - dt);
     if (tapFx > 0) tapFx = Math.max(0, tapFx - dt);
+    if (sideCd > 0) sideCd = Math.max(0, sideCd - dt);
+    if (jumpCd > 0) jumpCd = Math.max(0, jumpCd - dt);
+    if (grabCd > 0) grabCd = Math.max(0, grabCd - dt);
     var a = P.a;
     if (a) {
       P.vy += GRAV * dt;
@@ -1102,7 +1205,28 @@ function step(dt) {
         if (vn > 0) { P.vx -= nx * vn; P.vy -= ny * vn; }
       }
       P.ang = Math.atan2(P.x - a.x, P.y - a.y);
-      tryGrab();                                 // 摆过去也算抓住（P1-01）
+      /* v0.9.0：挂在绳上时不再自动吸下一根。旧代码「摆过去也算抓住」会让角色在
+         无人输入时自己一路荡过去；自动抓取只保留在「主动松手后的 0.16 s 擦边补抓」窗口
+         （见下方飞行分支里的 tryGrab，只有 lastQ=2 的甩才补抓）。 */
+    } else if (jumpT > 0) {
+      /* v0.9.0 · 点按跳的制导段：按算好的弹道飞，落点抓稳是判定级保证，
+         不经过 tryGrab / 松手档 / 擦边补抓，手指什么时候离开屏幕都不影响。 */
+      jumpT = Math.max(0, jumpT - dt);
+      P.vy += GRAV * dt;
+      P.x += P.vx * dt; P.y += P.vy * dt;
+      var jtg = A[jumpI];
+      if (jtg) {
+        var jx = jtg.x, jy = jtg.y + HANG_LEN;
+        var jd = Math.sqrt((P.x - jx) * (P.x - jx) + (P.y - jy) * (P.y - jy));
+        if (jumpT <= 0 || jd <= 64) {
+          /* 到点（或时间到）无条件抓稳：位置吸附到挂点，绳子长度就是最短 250，抓住即绷紧。 */
+          P.x = jx; P.y = jy; P.vx *= 0.30; P.vy = 110;
+          jumpHitN++;
+          grabAnchor(jtg, jumpI, HANG_LEN, GRAB_R * 0.60);   // 0.60R → 稳抓档（不给贴抓分）
+          jumpT = 0; jumpI = -1;
+          logInput('jumpHit', { i: S.cur, d: Math.round(jd) });
+        }
+      } else { jumpT = 0; jumpI = -1; }
     } else {
       P.vy += GRAV * dt;
       if (P.dive) {
@@ -1845,15 +1969,11 @@ function boardTilt() {
   return clamp(base, -0.5, 0.5);
 }
 
-/* 主角 B：抱绳圆身小兽，三姿态共用一副骨架；数值见美术规格 B 列。
-   无渐变 / 无纹理 / 无图片：圆 + 胶囊 + 两条耳朵三角 + 三个同心圆（绳卷）。沿用 limb()。 */
-/* v0.7.9 配色：原来远侧手脚 #080B16 近乎全黑、近侧 #37446F 偏亮蓝，
-   同一只小兽被读成「左半边黑、右半边蓝」。远近两档都往中间收，
-   身上用柔和径向渐变代替「整块深色 + 偏右一块亮蓝」。 */
-var C_MAIN = '#131A31', C_FAR = '#18203C', C_NEAR = '#2B3660';
-var C_BODY_LO = '#242F55', C_HEAD_LO = '#2B3763';
-var C_EAR_FAR = '#121930', C_COIL = '#E9CDA2';
-var C_HAND_N = '#3A4879', C_FOOT = '#141B33', C_WARM = '255,201,138';
+/* 主角 A：兜帽旅人小孩（v0.6.3 原版绘制，v0.9.0 从 B 小兽换回）。
+   三姿态共用一副骨架；数值见美术规格，无渐变/纹理/图片。
+   骨架、握绳距、坐板/钩位、判定与全部文案一个数没动。 */
+var C_MAIN = '#131A33', C_FAR = '#080B16', C_NEAR = '#3A4878';
+var C_HOOD = '#27335A', C_FACE = '#33406B', C_WARM = '255,192,120';
 var POSE_TAU = 0.038;                 // 指数收敛，约 0.1 s 到 95%
 var POSE_AIR = -0.262, POSE_DIVE = 0.419;   // 空中 −15°、俯冲 +24°
 var poseDisp = null, poseLastT = 0;
@@ -1919,73 +2039,10 @@ function elbow(a, b, bend) {
   return [(a[0] + b[0]) / 2 - dy / dl * bend, (a[1] + b[1]) / 2 + dx / dl * bend];
 }
 
-/* v0.6.5：B 尾巴。从髋后甩出一条钩形，暗色，压在身体下面。 */
-function drawTail(hip) {
-  ctx.strokeStyle = C_FAR; ctx.lineWidth = 7; ctx.lineCap = 'round';
-  ctx.beginPath();
-  ctx.moveTo(hip[0] - 8, hip[1] + 2);
-  ctx.quadraticCurveTo(hip[0] - 27, hip[1] + 5, hip[0] - 21, hip[1] + 21);
-  ctx.stroke();
-}
-
-/* v0.6.5：B 耳朵。两条三角路径，长 15，耳尖朝上略外；320 档整体加长。 */
-function drawEars(hd, g) {
-  ctx.fillStyle = C_EAR_FAR;
-  ctx.beginPath();
-  ctx.moveTo(hd[0] - 15 * g, hd[1] - 3 * g);
-  ctx.lineTo(hd[0] - 5 * g, hd[1] - 11 * g);
-  ctx.lineTo(hd[0] - 19 * g, hd[1] - 25 * g);
-  ctx.closePath(); ctx.fill();
-  ctx.fillStyle = C_MAIN;
-  ctx.beginPath();
-  ctx.moveTo(hd[0] - 5 * g, hd[1] - 10 * g);
-  ctx.lineTo(hd[0] + 6 * g, hd[1] - 11 * g);
-  ctx.lineTo(hd[0] + 4 * g, hd[1] - 29 * g);
-  ctx.closePath(); ctx.fill();
-}
-
-/* v0.6.5：B 绳卷。三个同心圆，颜色 #E9CDA2 压 2–3 成透明度融进夜色，
-   亮度比头顶暖边低一档，不抢绳子和金色甜区。 */
-function drawCoil(c, g) {
-  ctx.fillStyle = 'rgba(233,205,162,0.60)';
-  ctx.beginPath(); ctx.arc(c[0], c[1], 6.4 * g, 0, 6.283); ctx.fill();
-  ctx.fillStyle = C_MAIN;
-  ctx.beginPath(); ctx.arc(c[0], c[1], 3.4 * g, 0, 6.283); ctx.fill();
-  ctx.fillStyle = 'rgba(233,205,162,0.84)';
-  ctx.beginPath(); ctx.arc(c[0], c[1], 1.5 * g, 0, 6.283); ctx.fill();
-}
-
-/* v0.6.5：羽化描边。把一串点分 5 段描（宽 0.4→1→0.4 倍），两端自己收细，
-   不用圆头截断，读成灯照上去的光，不是一根线。 */
-function taperStroke(pts, wMax, al) {
-  var bands = [[0, 0.18, 0.36], [0.18, 0.34, 0.66], [0.34, 0.66, 1], [0.66, 0.82, 0.66], [0.82, 1, 0.36]];
-  var n = pts.length - 1, b, i0, i1, i;
-  ctx.strokeStyle = 'rgba(' + C_WARM + ',' + al + ')';
-  ctx.lineCap = 'butt'; ctx.lineJoin = 'round';
-  for (b = 0; b < bands.length; b++) {
-    i0 = Math.round(bands[b][0] * n); i1 = Math.round(bands[b][1] * n);
-    if (i1 <= i0) continue;
-    ctx.lineWidth = wMax * bands[b][2];
-    ctx.beginPath(); ctx.moveTo(pts[i0][0], pts[i0][1]);
-    for (i = i0 + 1; i <= i1; i++) ctx.lineTo(pts[i][0], pts[i][1]);
-    ctx.stroke();
-  }
-}
-/* 圆弧采样 */
-function arcPts(cx, cy, r, a0, a1, n) {
-  var out = [], i, a;
-  for (i = 0; i <= n; i++) {
-    a = a0 + (a1 - a0) * i / n;
-    out.push([cx + Math.cos(a) * r, cy + Math.sin(a) * r]);
-  }
-  return out;
-}
 function drawFigure(br, flying) {
   var tucked = flying && P.dive && P.diveT > 0.02;
   var d = poseStep(flying, tucked, flying ? null : handLocal(br));
   var FS = 1.08;            // 320 档放 8%（手不放大，否则离绳）
-  /* 320 / 超窄窗口：耳朵、绳卷、眼睛单独放大，保证肉眼可辨；手和脚不动，抓绳不跳位 */
-  var DET = cssW <= 360 ? 1.3 : 1;
   var hip = [d[0] * FS, d[1] * FS], sh = [d[2] * FS, d[3] * FS], hd = [d[4] * FS, d[5] * FS];
   var nh = [d[6], d[7]], fh = [d[8], d[9]];
   var nk = [d[10] * FS, d[11] * FS], fk = [d[12] * FS, d[13] * FS];
@@ -1993,52 +2050,57 @@ function drawFigure(br, flying) {
   var ne = elbow(sh, nh, flying ? 6 : 7), fe = elbow(sh, fh, -5);   // 远侧手臂肘往下坠
   ctx.save(); ctx.rotate(d[18]);      // 整帧转角 −15° / +24°
 
-  // 1) 尾巴 + 远侧肢体（最暗）
-  drawTail(hip);
-  limb([sh, fe, fh], 8.4, C_FAR);
-  limb([hip, fk, ff], 10.2, C_FAR);
+  // 1) 远侧肢体（最暗）
+  limb([sh, fe, fh], 7.0, C_FAR);
+  limb([hip, fk, ff], 10.0, C_FAR);
   ctx.fillStyle = C_FAR;
   ctx.beginPath(); ctx.ellipse(ff[0], ff[1], 7, 4.6, 0.2, 0, 6.283); ctx.fill();
-  ctx.fillStyle = '#232D50';       /* 远侧手：比远侧臂亮一档，比近侧暗 */
   ctx.beginPath(); ctx.arc(fh[0], fh[1], 4.4, 0, 6.283); ctx.fill();
 
-  // 2) 圆身：髋肩中点为心，r 19.5 的圆（光从右上压下来，柔和渐变，不切两半）
-  var bc = [(hip[0] + sh[0]) / 2 + 1, (hip[1] + sh[1]) / 2 + 1];
-  var bg = ctx.createRadialGradient(bc[0] + 6.5, bc[1] - 7, 2, bc[0], bc[1], 22);
-  bg.addColorStop(0, C_BODY_LO);
-  bg.addColorStop(0.72, C_MAIN);
-  bg.addColorStop(1, C_MAIN);
-  ctx.fillStyle = bg;
-  ctx.beginPath(); ctx.arc(bc[0], bc[1], 19.5, 0, 6.283); ctx.fill();
+  // 2) 斗篷（躯干）：一条闭合路径，从肩到摆
+  ctx.fillStyle = C_MAIN;
+  ctx.beginPath();
+  ctx.moveTo(sh[0] - 7.5, sh[1] - 3);
+  ctx.quadraticCurveTo(hip[0] - 13, hip[1] - 3, hip[0] - 11, hip[1] + 13);
+  ctx.quadraticCurveTo(hip[0] - 2, hip[1] + 19, hip[0] + 9, hip[1] + 12);
+  ctx.quadraticCurveTo(hip[0] + 12.5, hip[1] - 4, sh[0] + 7.5, sh[1] - 3);
+  ctx.quadraticCurveTo(sh[0], sh[1] - 8, sh[0] - 7.5, sh[1] - 3);
+  ctx.closePath(); ctx.fill();
+  ctx.lineCap = 'round';           // 斗篷前缘暖边，身体才不糊进夜空
+  ctx.strokeStyle = 'rgba(' + C_WARM + ',0.50)'; ctx.lineWidth = 2.2;
+  ctx.beginPath(); ctx.moveTo(sh[0] + 6, sh[1] - 6);
+  ctx.quadraticCurveTo(sh[0] + 11, sh[1] + 9, hip[0] + 10, hip[1] + 5); ctx.stroke();
 
-  /* 绳卷放在第 4 步近侧手之后画：俯冲团身时不会被小臂切掉一半 */
-
-  // 4) 近侧肢体（最亮）
-  limb([hip, nk, nf], 11.0, C_NEAR);
-  ctx.fillStyle = C_FOOT;
+  // 3) 近侧肢体（最亮）
+  limb([hip, nk, nf], 10.6, C_NEAR);
+  ctx.fillStyle = '#0E1428';
   ctx.beginPath(); ctx.ellipse(nf[0], nf[1], 8, 5.2, 0.25, 0, 6.283); ctx.fill();
-  limb([sh, ne, nh], 9.0, C_NEAR);
-  /* 手臂不再描暖边：近侧 #37446F 自己就拉开了层次，夜里更干净 */
-  ctx.fillStyle = C_HAND_N;
+  limb([sh, ne, nh], 7.6, C_NEAR);
+  ctx.fillStyle = '#4E5E94';
   ctx.beginPath(); ctx.arc(nh[0], nh[1], 4.8, 0, 6.283); ctx.fill();
-  /* 绳卷抱着：压在近侧手臂之上，三个姿态都完整可辨 */
-  drawCoil([bc[0] + 3, bc[1] - 1], DET);
 
-  // 5) 头：耳 → 头（右上亮、左下暗的柔和渐变）→ 眼
-  var hr = 12.6;   /* 长径 25.2×1.08 ≈ 27，按规格 */
-  drawEars(hd, DET);
-  var hg = ctx.createRadialGradient(hd[0] + 4.5, hd[1] - 5, 1.5, hd[0] + 1, hd[1] + 1.5, hr + 3);
-  hg.addColorStop(0, C_HEAD_LO);
-  hg.addColorStop(0.55, '#1B2545');
-  hg.addColorStop(1, C_MAIN);
-  ctx.fillStyle = hg;
-  ctx.beginPath(); ctx.arc(hd[0], hd[1], hr, 0, 6.283); ctx.fill();
-  ctx.fillStyle = C_COIL;
-  ctx.beginPath(); ctx.arc(hd[0] + 2.4, hd[1] - 2.2, 2.4 * DET, 0, 6.283); ctx.fill();
-  ctx.beginPath(); ctx.arc(hd[0] + 8.6, hd[1] - 2.0, 2.4 * DET, 0, 6.283); ctx.fill();
+  // 4) 兜帽（同斗篷色，帽后小尖）→ 帽内 → 脸 → 帽檐
+  ctx.fillStyle = C_MAIN;
+  ctx.beginPath(); ctx.arc(hd[0] - 1, hd[1] - 2, 13, 0, 6.283); ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(hd[0] - 12, hd[1] - 5); ctx.lineTo(hd[0] - 22, hd[1] + 6); ctx.lineTo(hd[0] - 10, hd[1] + 9);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = C_HOOD;
+  ctx.beginPath(); ctx.ellipse(hd[0] + 2.5, hd[1], 8.4, 8.2, 0, 0, 6.283); ctx.fill();
+  ctx.fillStyle = C_FACE;
+  ctx.beginPath(); ctx.ellipse(hd[0] + 4.5, hd[1] + 1, 4.4, 5.6, 0, 0, 6.283); ctx.fill();
+  ctx.strokeStyle = C_MAIN; ctx.lineWidth = 3.6; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.arc(hd[0] - 1, hd[1] - 2, 11.6, -1.0, 0.55); ctx.stroke();
 
-  // 6) 暖边：灯笼从右上方照下来，只描头顶右上那一段（−86°→−29°，约 57°），收在眼睛上方，不碰头顶正中、不跨左半
-  taperStroke(arcPts(hd[0], hd[1], hr - 1.2, -1.50, -0.50, 24), 2.2, 0.95);
+  // 5) 暖边：灯在右上，只压帽子右上弧和上臂
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = 'rgba(' + C_WARM + ',0.62)'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.arc(hd[0] - 1, hd[1] - 2, 12.7, -1.15, 0.2); ctx.stroke();
+  var ex2 = ne[0] - sh[0], ey2 = ne[1] - sh[1], el = Math.sqrt(ex2 * ex2 + ey2 * ey2) || 1;
+  var ox = -ey2 / el * 3.6, oy = ex2 / el * 3.6;
+  ctx.strokeStyle = 'rgba(' + C_WARM + ',0.34)'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(sh[0] + ox, sh[1] + oy);
+  ctx.lineTo(sh[0] + ex2 * 0.55 + ox, sh[1] + ey2 * 0.55 + oy); ctx.stroke();
   ctx.restore();
 
   return d[18];
@@ -2547,11 +2609,11 @@ function drawHUD() {
     ctx.font = fontSpec(45, 600);
     ctx.globalAlpha = 0.88 + 0.12 * Math.sin(S.time * 3);
     ctx.fillStyle = '#fff';
-    ctx.fillText('点一下：荡一下', VW / 2, viewH - safeBotL - 300);
+    ctx.fillText('点一下：跳到下一根并抓稳', VW / 2, viewH - safeBotL - 300);
     ctx.font = fontSpec(42, 500);
     ctx.globalAlpha *= 0.9;
     ctx.fillStyle = 'rgba(200,228,255,0.96)';
-    ctx.fillText('往上划：松手甩出去 · 空中点一下：俯冲', VW / 2, viewH - safeBotL - 204);
+    ctx.fillText('左右划：按方向荡 · 往上划：甩出去', VW / 2, viewH - safeBotL - 204);
     ctx.globalAlpha = 1;
   }
   ctx.restore();
@@ -2593,7 +2655,7 @@ function drawTitle() {
   ctx.fillText('屋顶与森林', VW / 2, viewH * 0.355);
   ctx.font = fontSpec(Math.round(42 * u), 500);
   ctx.fillStyle = 'rgba(255,255,255,0.72)';
-  ctx.fillText('点一下荡一下 · 往上划甩出 · 空中点一下俯冲', VW / 2, viewH * 0.425);
+  ctx.fillText('点一下跳下一根 · 左右划荡 · 往上划甩出', VW / 2, viewH * 0.425);
   ctx.font = fontSpec(Math.round(42 * u), 600);
   ctx.fillStyle = 'rgba(255,214,140,0.88)';
   ctx.fillText('金色那段划出去，落点最准', VW / 2, viewH * 0.485);
@@ -3298,12 +3360,12 @@ function drawHelp() {
   ctx.font = fontSpec(Math.round(64 * u), 800);
   ctx.fillText('怎么玩', VW / 2, viewH * 0.16);
   var lines = [
-    '在绳上点一下：荡一下，点得越多荡得越高',
+    '在绳上点一下：跳到下一根，落点自动抓稳',
+    '左右划：按手指方向荡，划得越远力越大',
     '往上划一下：沿切线甩出去',
     '金色那段 = 现在划就能抓到，正中箭头最准',
     '空中点一下：俯冲压一下（抓取变难）',
     '金环被压低：俯冲穿过去，这一段的分 ×1.6',
-    '抓住下一个檐口或树枝',
     '抓空坠落，点屏幕重来'
   ];
   ctx.font = fontSpec(Math.round(42 * u), 500);
@@ -3489,30 +3551,37 @@ function onDown(e) {
     if (hitRect(e, MB.x, MB.y, MB.w, MB.h)) { EASY = EASY ? 0 : 1; return; }   // v0.8.3 切档，不开局
     var TB = titleBtns();
     if (TB.egg && hitRect(e, TB.egg.x, TB.egg.y, TB.egg.w, TB.egg.h)) { openEggPage(); return; }
-    if (hitRect(e, TB.daily.x, TB.daily.y, TB.daily.w, TB.daily.h)) { reset(undefined, true); return; }
+    if (hitRect(e, TB.daily.x, TB.daily.y, TB.daily.w, TB.daily.h)) { reset(undefined, true); press = null; return; }
     reset(undefined, false);             // 点「开始」或屏幕任意处
+    /* v0.9.0：开局这一下只负责「开始」，抬手不再算点按 —— 否则容器把同一次触摸
+       投递成多份 up 时，人会自己一下一下往前跳（「一开局自己跳到第二段」的根因之一）。 */
+    press = null;
     return;
   }
   if (S.state === 'dead') {
     if (S.time - S.deadAt > 0.7) {
       if (S.easyHint) {          // v0.8.3：点这个按钮＝开轻松档重开
         var DB = deadEasyBtn();
-        if (hitRect(e, DB.x, DB.y, DB.w, DB.h)) { EASY = 1; deathN = 0; reset(undefined, S.daily); return; }
+        if (hitRect(e, DB.x, DB.y, DB.w, DB.h)) { EASY = 1; deathN = 0; reset(undefined, S.daily); press = null; return; }
       }
       reset(undefined, S.daily);
+      press = null;
     }
     return;
   }
   Sfx.init();
   if (P.a) {
-    // v0.8.1：按下先不加力，等抬手才知道是「点」（荡一下）还是「划」（甩出去）
+    // v0.8.1：按下先不加力，等抬手才知道是「点」（跳 / 荡）还是「划」（横划发力 / 上划甩出）
     // v0.8.2：起点坐标不可信（webview 偶尔给 undefined / 0）时记成 bad，抬手一定按「点」处理
     var cx = (e && typeof e.clientX === 'number' && isFinite(e.clientX)) ? e.clientX : null;
     var cy = (e && typeof e.clientY === 'number' && isFinite(e.clientY)) ? e.clientY : null;
-    press = { x: cx, y: cy, lx: cx, ly: cy, swipe: false, bad: (cx === null || cy === null),
+    press = { x: cx, y: cy, lx: cx, ly: cy, slsx: cx, swipe: false, sideN: 0, bad: (cx === null || cy === null),
       t0: (window.performance && performance.now) ? performance.now() : Date.now() };
+    logInput('down', { x: cx, y: cy });
   } else {
     // v0.8.1：空中点一下＝俯冲一下（0.42 s），不再需要一直按住
+    // v0.9.0：点按跳的制导段不收俯冲，免得半路压下去
+    if (jumpT > 0) { logInput('downAirJumpIgnored'); return; }
     if (!P.dive) { P.dive = true; P.diveT = 0; Sfx.dive(); }
   }
 }
@@ -3520,18 +3589,22 @@ function onUp() {
   if (S.state !== 'play' || S.eggOpen) { P.holding = false; Sfx.holdOff(); press = null; return; }
   var pr = press;
   press = null;
+  /* v0.9.0：只认「有配对按下」的抬手。容器（小红书 webview）常把一次触摸投递成
+     pointerup + touchend + 容器的补发事件，甚至在没有按下时补一个 up；
+     旧代码把每一次 up 都当「点一下」，于是人自己一路荡到第 2 段。 */
+  if (!pr) { logInput('upIgnored'); P.holding = false; Sfx.holdOff(); return; }
   if (P.a) {
-    /* v0.8.2：先看这一把算不算「划」。
-       ① 起点坐标不可信（bad）→ 一定按点；
-       ② 划出去了但抬手前又被拉回来（上移不足 SWIPE_UP 的六成）→ 也按点；
-       ③ 只有真正「往上划出去」才甩出。点按再也不能把荡变成摔。 */
-    var swipe = false;
-    if (pr && pr.swipe && !pr.bad) {
-      var mvy = (typeof pr.ly === 'number' && typeof pr.y === 'number') ? (pr.ly - pr.y) : 0;
-      swipe = (mvy <= -SWIPE_UP * 0.6);
+    var upMvy = (typeof pr.ly === 'number' && typeof pr.y === 'number') ? (pr.y - pr.ly) : 0;  // 上移量
+    var swipeUp = pr.swipe && !pr.bad && upMvy >= SWIPE_UP * 0.6;
+    if (swipeUp) { swipeN++; doRelease(); logInput('release', { up: Math.round(upMvy) }); }
+    else if (pr.sideN > 0) { logInput('sideEnd', { n: pr.sideN }); }        // 横划已经发过力，抬手不再跳
+    else {
+      var tot = Math.sqrt((pr.lx - pr.x) * (pr.lx - pr.x) + (pr.ly - pr.y) * (pr.ly - pr.y));
+      if (pr.bad || tot <= TAP_DRAG) {
+        tapAction();
+        logInput('tap', { bad: !!pr.bad, tot: Math.round(tot) });
+      } else logInput('dragIgnored', { tot: Math.round(tot) });
     }
-    if (swipe) { swipeN++; doRelease(); }   // 往上划一下＝松手甩出
-    else pumpOnce();                   // 点一下＝荡一下
   }
   P.holding = false;
   Sfx.holdOff();
@@ -3554,7 +3627,21 @@ function onMove(e) {
   var dx = x - press.x, dy = y - press.y;
   if (Math.abs(dx) > SWIPE_FAR || Math.abs(dy) > SWIPE_FAR) { press.bad = true; return; }
   var nowT = (window.performance && performance.now) ? performance.now() : Date.now();
-  if (nowT - press.t0 <= SWIPE_T && dy <= -SWIPE_UP && Math.abs(dx) <= Math.abs(dy) * 1.8) press.swipe = true;
+  var dt0 = nowT - press.t0;
+  /* v0.9.0 三种手势分开判：
+     上划（|dx| 不超过 |dy| 的 1.2 倍）＝甩出；
+     横划（|dx| 压过 |dy| 的 1.4 倍）＝按手指方向给切向力，每走 SWIPE_SIDE 发一次，抬手不跳；
+     都没到＝点按，抬手时再判。 */
+  if (dt0 <= SWIPE_T && dy <= -SWIPE_UP && Math.abs(dx) <= Math.abs(dy) * 1.2) {
+    press.swipe = true;
+    logInput('swipeUp', { dx: Math.round(dx), dy: Math.round(dy) });
+    return;
+  }
+  if (dt0 > 520) return;
+  if (Math.abs(dx) <= Math.abs(dy) * SIDE_DOM) return;
+  var since = x - press.slsx;
+  if (typeof press.slsx !== 'number' || Math.abs(since) < SWIPE_SIDE) return;
+  if (sideKick(since > 0 ? 1 : -1, since)) { press.slsx = x; press.sideN++; }
 }
 /* v0.7.9 输入双通道：小红书 / 微信这类全屏 webview 会把画布上的长按、
    拖动当成自己的手势（按住＝没有反应，或者弹出分享面板）。所以
@@ -3826,10 +3913,53 @@ window.__autoPlay = function (on) { autopilot = !!on; };
 /* v0.8.1 操作自检用 */
 window.__tap = function () { return pumpOnce(); };
 window.__swipe = function () { if (P.a) { doRelease(); return true; } return false; };
+window.__tapJump = function () { return tapAction(); };
+window.__sideKick = function (dir, d) { return sideKick(dir || 1, d || 90); };
+window.__inputLog = function (n) { return inputLog.slice(-(n || 20)); };
+/* v0.9.0 · 点按跳成功率：每个种子先自动荡 warm 秒，再点一下，2.5 s 内是否抓到下一根 */
+window.__simTap = function (seeds, warm) {
+  seeds = seeds || 50; warm = warm || 1.2;
+  var ok = 0, fail = 0, skip = 0, bad = [];
+  for (var s = 1; s <= seeds; s++) {
+    reset(3000 + s * 7919);
+    autopilot = true;
+    var n = Math.round(warm / DT);
+    for (var i = 0; i < n; i++) { step(DT); if (S.state !== 'play') break; }
+    autopilot = false;
+    if (S.state !== 'play' || !P.a) { skip++; continue; }   // 这一刻在空中（自动驾驶刚甩出），不是点按失败
+    var from = S.cur, g0 = S.grabs;
+    tapAction();
+    for (var j = 0; j < Math.round(2.5 / DT); j++) { step(DT); if (S.state !== 'play' || S.grabs > g0) break; }
+    if (S.state === 'play' && S.grabs > g0 && S.cur > from) ok++;
+    else { fail++; if (bad.length < 6) bad.push({ seed: s, from: from, cur: S.cur, st: S.state }); }
+  }
+  var tried = ok + fail;
+  return { seeds: seeds, ok: ok, fail: fail, skip: skip, tried: tried,
+    rate: tried ? Math.round(ok / tried * 1000) / 10 : 0, bad: bad };
+};
+/* v0.9.0 · 连续点按跳：从静止开始，点一下→等抓稳→再点，重复 taps 次 */
+window.__tapChain = function (seeds, taps) {
+  seeds = seeds || 20; taps = taps || 8;
+  var ok = 0, fail = 0, bad = [];
+  for (var s = 1; s <= seeds; s++) {
+    reset(5000 + s * 7919);
+    for (var k = 0; k < taps; k++) {
+      if (S.state !== 'play' || !P.a) { fail++; if (bad.length < 6) bad.push({ seed: s, at: k, st: S.state, rope: !!P.a }); break; }
+      var from = S.cur, g0 = S.grabs;
+      tapAction();
+      for (var j = 0; j < Math.round(2.5 / DT); j++) { step(DT); if (S.state !== 'play' || S.grabs > g0) break; }
+      if (S.state === 'play' && S.grabs > g0 && S.cur > from) ok++;
+      else { fail++; if (bad.length < 6) bad.push({ seed: s, at: k, from: from, cur: S.cur, st: S.state }); break; }
+    }
+  }
+  return { seeds: seeds, taps: taps, ok: ok, fail: fail, bad: bad };
+};
 window.__ctrl = function () {
   return { onRope: !!P.a, tapCd: +tapCd.toFixed(3), taps: tapN, swipes: swipeN, dive: P.dive,
     diveT: +P.diveT.toFixed(3), ang: +P.ang.toFixed(3),
-    sp: Math.round(Math.sqrt(P.vx * P.vx + P.vy * P.vy)), state: S.state };
+    sp: Math.round(Math.sqrt(P.vx * P.vx + P.vy * P.vy)), state: S.state,
+    jumpT: +jumpT.toFixed(3), jumpI: jumpI, jumps: jumpN, jumpHits: jumpHitN,
+    sideCd: +sideCd.toFixed(3), grabCd: +grabCd.toFixed(3), cur: S.cur, seg: S.segK };
 };
 window.__fx = function () { return { shake: shake, flash: flash, nearGap: S.nearGap, boards: boards.length }; };
 })();
