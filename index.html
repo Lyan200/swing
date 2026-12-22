@@ -109,13 +109,21 @@
      4) P2：轻松档标签从「最佳」行挪到右下角（1440×900 与里程数字重叠）、
         标题主按钮在 320 宽下高度补到 ≥44 CSS px、帮助页注明上甩有掉的风险、
         标题页右下角显示版本号（确认手上是哪一版，不用猜缓存）。
+   v0.9.2 复测四条 P2：
+     1) 横划识别率回升：不再看抬手净位移，改看「单侧最大横向位移 ≥56 px」且竖向跨度
+        不超过横向跨度——来回抖的点按两侧都走不远，真横划一定有一侧够远；慢横划
+        （原 520 ms 上限）和 30–45° 斜划也算横划了；
+     2) 开局保护 0.4 s → 0.15 s，只挡容器补发的那一下，不再吞掉开头的正常点按；
+     3) 标题副标题按实际字宽缩到屏宽 78% 以内，320 宽不再顶满屏；
+     4) 开局提示与帮助页补「先左右荡起来、等金色那段亮再上划」——静止直接用力上划
+        实测 67/67 必摔，这是教程缺的一句话。
    ========================================================================= */
 (function () {
 'use strict';
 
 /* ---------------------------------------------------------------- 基础工具 */
 var VW = 1080;
-var VER = 'v0.9.1';            // v0.9.1：标题页右下角常驻，用来确认手上是不是最新版
+var VER = 'v0.9.2';            // 标题页右下角常驻，用来确认手上是不是最新版
 var cv = document.getElementById('c');
 var ctx = cv.getContext('2d', { alpha: false });
 
@@ -418,8 +426,8 @@ var SWIPE_D = SWIPE_UP;    // 兼容旧调试脚本的名字
    · 其余短按＝点按跳：下一根在 400 px 内就直接跳过去抓住，超出范围退回「荡一下」；
    · 拖动 ≥48 px 又不属于上面三种＝不动作（不当点按，防止拖页面误跳）。 */
 var SWIPE_SIDE = 48;       // v0.9.1：34 → 48，横向每走 48 px 发一次力
-var SIDE_DOM = 2.0;        // v0.9.1：1.4 → 2.0，横向要压过竖直两倍才算横划
-var SIDE_MIN = 72;         // v0.9.1：横划总位移至少 72 px 才成立；不到就按点按处理
+/* v0.9.2：横划不再看「横/竖比」，改用单侧最大横向位移 + 竖向跨度不超过横向跨度（见 onMove） */
+var SIDE_MIN = 56;         // v0.9.2：72 → 56（单侧最大横向位移；粗手横划识别率 61% → 目标 85% 以上）
 var SIDE_KICK = 520;       // 横划一次给的切向冲量上限（px/s；≈一次点按的 0.9 倍，划得越远越接近它）
 var SIDE_CD = 0.14;        // 两次横向发力最短间隔
 var TAP_DRAG = 72;         // v0.9.1：48 → 72。不到 72 px 的拖动（斜的、短的、抖的）一律按点按跳，
@@ -2643,7 +2651,13 @@ function drawHUD() {
     ctx.font = fontSpec(Math.round(42 * sk), 500);
     ctx.globalAlpha *= 0.9;
     ctx.fillStyle = 'rgba(200,228,255,0.96)';
-    ctx.fillText('左右划：按方向荡 · 往上划：甩出去（够不着会掉）', VW / 2, viewH - safeBotL - (viewH < 1000 ? 120 : 204));
+    // v0.9.2：把「先荡起来再甩」写进开局提示（静止直接上划必摔）
+    var hint2 = '左右划：按方向荡 · 先荡起来再上划，甩得更远';
+    var h2f = Math.round(42 * sk);
+    ctx.font = fontSpec(h2f, 500);
+    var h2w = ctx.measureText(hint2).width;
+    if (h2w > VW * 0.86) { h2f = Math.max(22, Math.floor(h2f * VW * 0.86 / h2w)); ctx.font = fontSpec(h2f, 500); }
+    ctx.fillText(hint2, VW / 2, viewH - safeBotL - (viewH < 1000 ? 120 : 204));
     ctx.globalAlpha = 1;
   }
   // v0.9.1：轻松档标签（原来接在「最佳」那行后面，1440×900 会压到中间的里程数字）
@@ -2691,9 +2705,17 @@ function drawTitle() {
   ctx.font = fontSpec(Math.round(52 * u), 700);
   ctx.fillStyle = 'rgba(255,240,220,0.9)';
   ctx.fillText('屋顶与森林', VW / 2, viewH * 0.355);
-  ctx.font = fontSpec(Math.round(42 * u), 500);
+  /* v0.9.2：320 宽时这行原来左右只剩约 20 px，按实际字宽缩到屏宽 78% 以内 */
+  var subTxt = '点一下跳下一根 · 左右划荡 · 往上划甩出（会掉）';
+  var subF = Math.round(42 * u);
+  ctx.font = fontSpec(subF, 500);
+  var subW = ctx.measureText(subTxt).width;
+  if (subW > VW * 0.78) {
+    subF = Math.max(26, Math.floor(subF * VW * 0.78 / subW));
+    ctx.font = fontSpec(subF, 500);
+  }
   ctx.fillStyle = 'rgba(255,255,255,0.72)';
-  ctx.fillText('点一下跳下一根 · 左右划荡 · 往上划甩出（会掉）', VW / 2, viewH * 0.425);
+  ctx.fillText(subTxt, VW / 2, viewH * 0.425);
   if (viewH >= 900) {                       // v0.9.1：矮窗省略这一行，给档位开关让位
     ctx.font = fontSpec(Math.round(42 * u), 600);
     ctx.fillStyle = 'rgba(255,214,140,0.88)';
@@ -3408,6 +3430,7 @@ function drawHelp() {
     '在绳上点一下：跳到下一根，落点自动抓稳',
     '左右划：按手指方向荡，划得越远力越大',
     '往上划一下：甩出去（有风险，够不着会掉）',
+    '想甩得准：先左右荡起来，等金色那段亮再上划',   // v0.9.2：静止直接上划 67/67 必摔
     '只想稳稳往前：点一下跳到下一根，永远不会掉',
     '金色那段 = 现在划就能抓到，正中箭头最准',
     '空中点一下：俯冲压一下（抓取变难）',
@@ -3416,8 +3439,10 @@ function drawHelp() {
   ];
   ctx.font = fontSpec(Math.round(42 * u), 500);
   ctx.fillStyle = 'rgba(255,255,255,0.86)';
+  /* v0.9.2：9 行时原来 0.265/0.066 的排法最后两行会压在 0.75 的按钮上，
+     收紧为 0.23 / 0.052，320 宽（u=1）与桌面矮窗（u=0.55）都留出按钮区 */
   for (var i = 0; i < lines.length; i++) {
-    ctx.fillText(lines[i], VW / 2, viewH * (0.265 + i * 0.066));
+    ctx.fillText(lines[i], VW / 2, viewH * (0.23 + i * 0.052));
   }
   drawMenu(menuBtns(0.75));
   drawBtn(helpBtn(), 'help');
@@ -3641,9 +3666,10 @@ function onUp() {
      旧代码把每一次 up 都当「点一下」，于是人自己一路荡到第 2 段。 */
   if (!pr) { logInput('upIgnored'); P.holding = false; Sfx.holdOff(); return; }
   if (P.a) {
-    /* v0.9.1 · 开局保护：刚重置的头 0.4 s 只认「开始」，容器补发/回放的按下-抬起
-       在这一段里一律不动作（「一进游戏自己往前跳」的兜底）。 */
-    if (S.time < 0.4 && S.cur === 0 && S.grabs === 0) { P.holding = false; Sfx.holdOff(); logInput('startGuard'); return; }
+    /* v0.9.1 · 开局保护：刚重置的头一小段只认「开始」，容器补发/回放的按下-抬起
+       在这一段里不动作（「一进游戏自己往前跳」的兜底）。
+       v0.9.2：0.4 s → 0.15 s（复测反馈开头点按被吞），只挡容器补发的那一下。 */
+    if (S.time < 0.15 && S.cur === 0 && S.grabs === 0) { P.holding = false; Sfx.holdOff(); logInput('startGuard'); return; }
     var upMvy = (typeof pr.ly === 'number' && typeof pr.y === 'number') ? (pr.y - pr.ly) : 0;  // 上移量
     var swipeUp = pr.swipe && !pr.bad && upMvy >= SWIPE_UP * 0.8;
     if (swipeUp) {
@@ -3693,9 +3719,18 @@ function onMove(e) {
     logInput('swipeUp', { dx: Math.round(dx), dy: Math.round(dy) });
     return;
   }
-  if (dt0 > 520) return;
-  if (Math.abs(dx) < SIDE_MIN) return;                       // v0.9.1：横向没走够 72 px 不算横划
-  if (Math.abs(dx) <= Math.abs(dy) * SIDE_DOM) return;
+  /* v0.9.2 · 横划改成「单侧最大横向位移」判，不看抬手时的净位移、也没有时间上限：
+     点按的手指抖动是来回的，两侧都走不远；真横划一定有一侧走得够远（慢划也算）。
+     竖向跨度不超过横向跨度才算横向占优（30–45° 斜划也算横划）。
+     门槛 56 px：v0.9.1 的 72 px 让 61% 的粗手横划变成往前跳，而 34 px（v0.8.3）
+     又把 9.64% 的点按判成横划，56 px 是这两组数据之间的折中。 */
+  if (typeof press.mx !== 'number') { press.mx = press.mn = press.x; press.my = press.mny = press.y; }
+  if (x > press.mx) press.mx = x; else if (x < press.mn) press.mn = x;
+  if (y > press.my) press.my = y; else if (y < press.mny) press.mny = y;
+  var hRun = Math.max(press.mx - press.x, press.x - press.mn);
+  var vRun = press.my - press.mny;
+  if (hRun < SIDE_MIN) return;                 // v0.9.2：72 → 56
+  if (vRun > hRun) return;
   var since = x - press.slsx;
   if (typeof press.slsx !== 'number' || Math.abs(since) < SWIPE_SIDE) return;
   if (sideKick(since > 0 ? 1 : -1, since)) { press.slsx = x; press.sideN++; }
