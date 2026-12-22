@@ -285,19 +285,19 @@
       D.groundShadow(ctx, px + r * 0.10, py + r * 0.56, r * 0.92, r * 0.24, opts.covered ? 0.14 : 0.28);
     }
     D.puckSide(ctx, px, py + r * 0.035, r, sp.fur2);
+    // 每张牌一圈边框：画在动物底下、贴住牌的轮廓，叠在一起也能看清各自边界
     ctx.beginPath();
-    ctx.arc(px, py - r * 0.085, r * 1.01, 0, TAU);
-    ctx.lineWidth = Math.max(1.6, r * 0.11);
-    ctx.strokeStyle = 'rgba(9,6,22,0.62)';
+    ctx.arc(px, py - r * 0.085, r * 1.03, 0, TAU);
+    ctx.lineWidth = Math.max(2.6, r * 0.10);
+    ctx.strokeStyle = opts.covered ? 'rgba(124,116,152,0.78)' : 'rgba(255,241,213,0.95)';
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(px, py - r * 0.085, r * 1.085, 0, TAU);
+    ctx.lineWidth = Math.max(1.4, r * 0.045);
+    ctx.strokeStyle = 'rgba(9,6,22,0.6)';
     ctx.stroke();
     D.drawTileAnimal(ctx, type, px, py - r * 0.085, r);
     D.gloss(ctx, px, py - r * 0.085, r, 0.22);
-    // 每张牌一圈边框，叠在一起时也能看清各自轮廓
-    ctx.beginPath();
-    ctx.arc(px, py - r * 0.085, r * 0.925, 0, TAU);
-    ctx.lineWidth = Math.max(2, r * 0.085);
-    ctx.strokeStyle = opts.covered ? 'rgba(150,142,178,0.55)' : 'rgba(255,243,219,0.9)';
-    ctx.stroke();
     if (opts.covered) {
       ctx.beginPath();
       ctx.arc(px, py - r * 0.085, r, 0, TAU);
