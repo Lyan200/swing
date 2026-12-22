@@ -439,7 +439,13 @@
       ctx.lineWidth = 2;
       ctx.strokeStyle = 'rgba(255,104,124,' + (0.40 + 0.55 * pulse).toFixed(3) + ')';
       ctx.stroke();
-      text('再放 1 张就满', W / 2, layout.trayY - 12, 12,
+      // 窄屏把提示往左收，别和右边的「暂存」挤在一起
+      var warnStr = '再放 1 张就满';
+      ctx.font = '700 12px ' + D.FONT;
+      var warnW = ctx.measureText(warnStr).width;
+      var stX0 = W - 16 - 3 * 30 - 2 * 4;
+      var warnX = Math.min(W / 2, stX0 - 36 - warnW / 2);
+      text(warnStr, warnX, layout.trayY - 12, 12,
         'rgba(255,158,172,' + (0.78 + 0.22 * pulse).toFixed(2) + ')', 'center', '700');
     }
 
@@ -517,7 +523,7 @@
     // 无解提示：飘在洗牌键上方（只提示，等玩家自己点）
     if (lit) {
       var b0 = layout.props[0];
-      var hy = layout.trayY - 12 - Math.abs(Math.sin(now / 700 * Math.PI)) * 3;
+      var hy = layout.trayY - 30 - Math.abs(Math.sin(now / 700 * Math.PI)) * 3;
       text('没路了，洗一下', b0.x + b0.w / 2, hy, 12,
         'rgba(255,214,120,' + (0.70 + 0.30 * breath).toFixed(2) + ')', 'center', '700');
     }
