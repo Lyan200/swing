@@ -60,6 +60,12 @@
      磁吸半径 GRAB_R 155 → 168（可达包线随半径一起重算）。原来最多有 14% 的
      锚点贴着可达极限生成，松手窗口只有 16°（约 85 ms），手机上几乎无法稳定复现；
      现在窗口回到 25°（约 135 ms），间距分布整体下移，手感与得分口径不变。
+   v0.8.1 操作改版（彭玲玲：「不能一直点在屏幕上让怪兽荡，要点一下荡一下」）：
+     1) 绳上点一下＝荡一下：一次点按给一次切向冲量（0.22 s 冷却），按住不再持续加力；
+     2) 甩出改成手势：在绳上「划一下」＝松手飞出去（点＝荡，划＝甩，两个动作分开）；
+     3) 空中点一下＝俯冲 0.42 s（原来是按住一直俯冲到抓绳）；
+     4) 加力手感：每一下有短促「咚」声 + 圈一圈的金环脉冲，不再有长按的风声。
+     锚点生成、判定、分数、彩蛋、灯门一个数没动。
    全部画面由 Canvas 2D 代码绘制，不用任何外部图片 / 字体 / 音频文件。
    ========================================================================= */
 (function () {
@@ -237,6 +243,20 @@ var Sfx = (function () {
       o.connect(g); g.connect(master); o.start(t + i * 0.05); o.stop(t + i * 0.05 + 0.22);
     }
   }
+  // v0.8.1 · 点一下荡一下：每一下一声短促「咚」，比原来的长按风声更适合点按
+  function tap() {
+    if (!ac || muted) return;
+    var t = ac.currentTime;
+    var o = ac.createOscillator(); o.type = 'triangle';
+    o.frequency.setValueAtTime(300, t);
+    o.frequency.exponentialRampToValueAtTime(560, t + 0.07);
+    var g = ac.createGain(); env(g, t, 0.13, 0.10);
+    o.connect(g); g.connect(master); o.start(t); o.stop(t + 0.13);
+    var o2 = ac.createOscillator(); o2.type = 'sine';
+    o2.frequency.setValueAtTime(1120, t + 0.02);
+    var g2 = ac.createGain(); env(g2, t + 0.02, 0.05, 0.06);
+    o2.connect(g2); g2.connect(master); o2.start(t + 0.02); o2.stop(t + 0.1);
+  }
   // 加力层：按住时垫一层低频风声，松开淡出
   var holdOsc = null, holdG = null, holdNoise = null;
   function holdOn() {
@@ -329,7 +349,7 @@ var Sfx = (function () {
   window.addEventListener('pointerdown', function () { init(); resume(); }, { once: false });
   return {
     init: init, whoosh: whoosh, grab: grab, combo: combo, fall: fall,
-    holdOn: holdOn, holdOff: holdOff, transition: transition, dive: dive, diveHit: diveHit,
+    holdOn: holdOn, holdOff: holdOff, tap: tap, transition: transition, dive: dive, diveHit: diveHit,
     grabHi: grabHi, sweet: sweet, ring: ring, seg: seg,
     toggle: function () { muted = !muted; if (master) master.gain.value = muted ? 0 : 0.55; return muted; },
     isMuted: function () { return muted; }
@@ -338,7 +358,11 @@ var Sfx = (function () {
 
 /* ------------------------------------------------------------ 物理与世界观 */
 var GRAV = 2000;
-var PUMP = 3100;
+var PUMP = 3100;           // v0.8.1 起不再用（点按改成一次冲量 PUMP_KICK）；留着是给旧调试脚本
+var PUMP_KICK = 560;       // 一次点按给的切向冲量（px/s）
+var TAP_CD = 0.22;         // 两次点按最短间隔
+var DIVE_TAP = 0.42;       // 空中点一下＝俯冲多久
+var SWIPE_D = 30;          // 手指移动超过这么多就算「划」，不算「点」
 var VMAX = 1520;
 var GRAB_R = 168;      // 磁吸半径（实测：122 时松手窗口只有 13°，太苛刻；155 时 25–60°）
 var DIVE_MUL = 2.2;        // 空中俯冲：重力倍率
@@ -409,6 +433,8 @@ var timeScale = 1;             // v0.7.0：灯门开门时降到 0.30 走慢动�
 var eggFx = { on: false, t: 0, wait: 0, dur: 0, idx: 0, seed: 0, hidden: false, after: 0, reveal: 0, revealAt: 0 };
 var eggHiddenNow = false;                       // 本页是否在正常那一发之后再放第七盏灯
 var P = { x: 0, y: 253, vx: 0, vy: 0, a: null, ropeLen: 290, holding: false, ang: 0, holdT: 0, dive: false, diveT: 0 };
+/* v0.8.1：点按状态。tapCd＝这一下点完的冷却，tapFx＝金环脉冲剩余时间，tapN＝本局点了几下 */
+var tapCd = 0, tapFx = 0, tapN = 0;
 var camX = 0, camY = 0, camTY = 0;
 var shake = 0, flash = 0;
 var helpOpen = false, helpReturn = 'play';
@@ -668,6 +694,7 @@ function reset(seed, daily) {
   timeScale = 1; eggFx.on = false; eggFx.t = 0;
   P.x = 0; P.y = 290; P.vx = 320; P.vy = 0; P.a = A[0]; P.ropeLen = 290;
   P.holding = false; P.ang = 0; P.holdT = 0;
+  tapCd = 0; tapFx = 0; tapN = 0;
   P.dive = false; P.diveT = 0;
   camX = P.x - VW * 0.34; camY = P.y - viewH * 0.52; camTY = camY;
   parts.length = 0; boards.length = 0; lastTheme = -1;
@@ -799,6 +826,27 @@ function releaseQuality() {
   if (pr.best <= GRAB_R * TUNE.SWEET_R) return 0;
   if (pr.best <= GRAB_R * 0.9) return 1;
   return 2;
+}
+
+/* v0.8.1 · 点一下＝荡一下：一次点按给一次切向冲量。
+   只在绳上、且摆角没高过水平（沿用旧规则）时才吃这一下；0.22 s 冷却，
+   所以「一直点」也只是一下一下地按，不会变成按住不放。 */
+function pumpOnce() {
+  if (S.state !== 'play' || !P.a) return false;
+  if (tapCd > 0) return false;
+  var a = P.a;
+  var dx = P.x - a.x, dy = P.y - a.y, L = Math.sqrt(dx * dx + dy * dy) || 1;
+  var tx = -dy / L, ty = dx / L;
+  var vt = P.vx * tx + P.vy * ty;
+  var ang = Math.atan2(dx, dy);
+  if (Math.abs(ang) > 1.34) return false;
+  var sg = vt >= 0 ? 1 : -1;
+  var kick = PUMP_KICK * clamp(1 - Math.abs(vt) / VMAX, 0, 1);
+  P.vx += tx * sg * kick;
+  P.vy += ty * sg * kick;
+  tapCd = TAP_CD; tapFx = 0.26; tapN++;
+  if (!autopilot) Sfx.tap();          // 自动驾驶跑批量模拟时不出声（省几千个音频节点）
+  return true;
 }
 
 function doRelease() {
@@ -955,23 +1003,13 @@ function step(dt) {
 
   if (S.state === 'play') {
     if (autopilot) autoThink();
+    if (tapCd > 0) tapCd = Math.max(0, tapCd - dt);
+    if (tapFx > 0) tapFx = Math.max(0, tapFx - dt);
     var a = P.a;
     if (a) {
       P.vy += GRAV * dt;
-      if (P.holding) {
-        var dx = P.x - a.x, dy = P.y - a.y;
-        var L = Math.sqrt(dx * dx + dy * dy) || 1;
-        var tx = -dy / L, ty = dx / L;
-        var vt = P.vx * tx + P.vy * ty;
-        var ang = Math.atan2(dx, dy);           // 与竖直向下方向的夹角
-        var tooHigh = Math.abs(ang) > 1.34;
-        if (!tooHigh) {
-          var f = PUMP * clamp(1 - Math.abs(vt) / VMAX, 0, 1);
-          var sg = vt >= 0 ? 1 : -1;
-          P.vx += tx * sg * f * dt;
-          P.vy += ty * sg * f * dt;
-        }
-      }
+      /* v0.8.1：这里原来是一直按住就一直加力（PUMP × dt）。
+         现在加力只发生在「点一下」的那一刻（pumpOnce），按住不产生任何东西。 */
       var sp = Math.sqrt(P.vx * P.vx + P.vy * P.vy);
       if (sp > VMAX) { P.vx *= VMAX / sp; P.vy *= VMAX / sp; }
       P.x += P.vx * dt; P.y += P.vy * dt;
@@ -990,6 +1028,7 @@ function step(dt) {
       P.vy += GRAV * dt;
       if (P.dive) {
         P.diveT += dt;
+        if (P.diveT >= DIVE_TAP) P.dive = false;   // v0.8.1：点一下只压一下，不会一路压到底
         // 收腿下压：重力加倍，横向不吃空气阻力（用「快掉」换「不掉速」）
         P.vy += GRAV * (DIVE_MUL - 1) * dt;
       } else {
@@ -1119,7 +1158,7 @@ function predictBest(target) {
 }
 function autoThink() {
   if (!P.a) return;
-  P.holding = true;
+  pumpOnce();                       // v0.8.1：自动驾驶也走「点一下荡一下」，冷却在 pumpOnce 里
   var tgt = A[S.cur + 1];
   if (!tgt) return;
   var sp = Math.sqrt(P.vx * P.vx + P.vy * P.vy);
@@ -1706,7 +1745,7 @@ function boardTilt() {
   var base = 0;
   if (P.a) {
     base = P.ang * 0.42;
-    base += P.holding ? 0.05 : -0.04;
+    base += tapFx > 0 ? 0.06 : -0.04;
     base += clamp(P.vy * 0.00012, -0.06, 0.06);
   } else {
     base = clamp(Math.atan2(P.vx, -P.vy) * 0.18, -0.4, 0.4);
@@ -1963,12 +2002,15 @@ function drawPlayer() {
   drawFigure(br, !p.a);
   ctx.restore();
 
-  // 加力提示环
-  if (p.a && p.holding) {
-    var r = 56 + Math.sin(S.time * 18) * 4;
-    ctx.strokeStyle = 'rgba(255,214,140,0.45)';
-    ctx.lineWidth = 4;
-    ctx.beginPath(); ctx.arc(sx, sy + 14, r, 0, 6.283); ctx.stroke();
+  // 加力提示：点一下荡一下，金环从身上往外散一圈（0.26 s 收干净）
+  if (p.a && tapFx > 0) {
+    var tK = tapFx / 0.26;
+    var tR = 46 + (1 - tK) * 54;
+    ctx.globalAlpha = tK * 0.85;
+    ctx.strokeStyle = 'rgba(255,214,140,0.75)';
+    ctx.lineWidth = 6 * tK + 1;
+    ctx.beginPath(); ctx.arc(sx, sy + 14, tR, 0, 6.283); ctx.stroke();
+    ctx.globalAlpha = 1;
   }
 }
 
@@ -2402,11 +2444,11 @@ function drawHUD() {
     ctx.font = fontSpec(45, 600);
     ctx.globalAlpha = 0.88 + 0.12 * Math.sin(S.time * 3);
     ctx.fillStyle = '#fff';
-    ctx.fillText('按住加力 · 松手甩出', VW / 2, viewH - safeBotL - 300);
+    ctx.fillText('点一下：荡一下', VW / 2, viewH - safeBotL - 300);
     ctx.font = fontSpec(42, 500);
     ctx.globalAlpha *= 0.9;
     ctx.fillStyle = 'rgba(200,228,255,0.96)';
-    ctx.fillText('飞出去后按住 = 俯冲压下去', VW / 2, viewH - safeBotL - 204);
+    ctx.fillText('往上划：松手甩出去 · 空中点一下：俯冲', VW / 2, viewH - safeBotL - 204);
     ctx.globalAlpha = 1;
   }
   ctx.restore();
@@ -2448,10 +2490,10 @@ function drawTitle() {
   ctx.fillText('屋顶与森林', VW / 2, viewH * 0.355);
   ctx.font = fontSpec(Math.round(42 * u), 500);
   ctx.fillStyle = 'rgba(255,255,255,0.72)';
-  ctx.fillText('按住加力 · 松手甩出 · 空中按住俯冲', VW / 2, viewH * 0.425);
+  ctx.fillText('点一下荡一下 · 往上划甩出 · 空中点一下俯冲', VW / 2, viewH * 0.425);
   ctx.font = fontSpec(Math.round(42 * u), 600);
   ctx.fillStyle = 'rgba(255,214,140,0.88)';
-  ctx.fillText('金色那段松手，落点最准', VW / 2, viewH * 0.485);
+  ctx.fillText('金色那段划出去，落点最准', VW / 2, viewH * 0.485);
 
   // E · 今日一局（种子＝当天日期，同一天布局固定，只比距离）
   var B = titleBtns();
@@ -3071,7 +3113,7 @@ function drawDead() {
   ctx.fillStyle = 'rgba(200,228,255,0.92)';
   var tip;
   if (S.nearGap < 60) tip = '就差一点点，再压一下就抓到了';
-  else if (S.lastQ === 0) tip = '松手很准，就照白点进金段的手感荡';
+  else if (S.lastQ === 0) tip = '划得准，就照白点进金段的手感来';
   else if (S.lastQ === 1) tip = '再等半个摆幅：等白点走到金色那段';
   else tip = '松早了：白点走到金色那段、荡到最低点再松';
   ctx.fillText(tip, VW / 2, viewH * 0.675);
@@ -3139,10 +3181,10 @@ function drawHelp() {
   ctx.font = fontSpec(Math.round(64 * u), 800);
   ctx.fillText('怎么玩', VW / 2, viewH * 0.16);
   var lines = [
-    '在绳上按住：越荡越高',
-    '松手：沿切线飞出去',
-    '金色那段 = 现在松手抓得到，正中箭头最准',
-    '空中按住：俯冲压下去（抓取变难）',
+    '在绳上点一下：荡一下，点得越多荡得越高',
+    '往上划一下：沿切线甩出去',
+    '金色那段 = 现在划就能抓到，正中箭头最准',
+    '空中点一下：俯冲压一下（抓取变难）',
     '金环被压低：俯冲穿过去，这一段的分 ×1.6',
     '抓住下一个檐口或树枝',
     '抓空坠落，点屏幕重来'
@@ -3263,6 +3305,7 @@ function render() {
 }
 
 /* ------------------------------------------------------------------ 输入  */
+var press = null;          // v0.8.1：这一根手指的起点与「划」判定
 function openPause() {
   if (S.state !== 'play') return;
   helpOpen = false;
@@ -3337,21 +3380,35 @@ function onDown(e) {
   }
   Sfx.init();
   if (P.a) {
-    P.holding = true;
-    Sfx.holdOn();
+    // v0.8.1：按下先不加力，等抬手才知道是「点」（荡一下）还是「划」（甩出去）
+    press = { x: (e && e.clientX) || 0, y: (e && e.clientY) || 0, swipe: false,
+      t0: (window.performance && performance.now) ? performance.now() : Date.now() };
   } else {
-    // 空中按住＝俯冲，一直带到下一次抓绳，抓住就开始加力
-    P.holding = true;
-    P.dive = true; P.diveT = 0;
-    Sfx.dive();
+    // v0.8.1：空中点一下＝俯冲一下（0.42 s），不再需要一直按住
+    if (!P.dive) { P.dive = true; P.diveT = 0; Sfx.dive(); }
   }
 }
 function onUp() {
-  if (S.state !== 'play' || S.eggOpen) { P.holding = false; P.dive = false; Sfx.holdOff(); return; }
-  if (P.a && P.holding) doRelease();
+  if (S.state !== 'play' || S.eggOpen) { P.holding = false; Sfx.holdOff(); press = null; return; }
+  var pr = press;
+  press = null;
+  if (P.a) {
+    if (pr && pr.swipe) doRelease();   // 在绳上划一下＝松手甩出
+    else pumpOnce();                   // 点一下＝荡一下
+  }
   P.holding = false;
-  P.dive = false;
   Sfx.holdOff();
+}
+/* v0.8.1：按下之后手指移动超过 SWIPE_D 就记成「划」。
+   只用它区分点 / 划，抬手时才真正执行动作，所以拖动不会把荡变成甩。 */
+function onMove(e) {
+  if (!press || press.swipe) return;
+  var t = (e.changedTouches && e.changedTouches[0]) || (e.touches && e.touches[0]) || e;
+  var dx = (t.clientX || 0) - press.x, dy = (t.clientY || 0) - press.y;
+  /* 只认「快划」：0.4 s 内移动超过 SWIPE_D 才算甩出。慢慢拖一大段（手滑、擦屏）
+     不会被当成松手，抬手时照旧按「点一下」处理，不会莫名其妙飞出去。 */
+  var nowT = (window.performance && performance.now) ? performance.now() : Date.now();
+  if (nowT - press.t0 <= 400 && dx * dx + dy * dy >= SWIPE_D * SWIPE_D) press.swipe = true;
 }
 /* v0.7.9 输入双通道：小红书 / 微信这类全屏 webview 会把画布上的长按、
    拖动当成自己的手势（按住＝没有反应，或者弹出分享面板）。所以
@@ -3375,6 +3432,7 @@ function touchPt(e) {
   return t ? { clientX: t.clientX, clientY: t.clientY } : {};
 }
 cv.addEventListener('pointerdown', function (e) { e.preventDefault(); reqDown(e); }, { passive: false });
+cv.addEventListener('pointermove', function (e) { onMove(e); }, { passive: true });
 cv.addEventListener('touchstart', function (e) {
   if (e.cancelable) e.preventDefault();
   if (e.touches && e.touches.length > 1) return;
@@ -3391,7 +3449,8 @@ window.addEventListener('touchstart', function (e) {
   if (e.touches && e.touches.length > 1) return;
   reqDown(touchPt(e));
 }, { capture: true, passive: false });
-window.addEventListener('touchmove', function (e) { if (e.cancelable) e.preventDefault(); }, { passive: false });
+window.addEventListener('touchmove', function (e) { onMove(e); if (e.cancelable) e.preventDefault(); }, { passive: false });
+window.addEventListener('pointermove', function (e) { onMove(e); }, { passive: true });
 window.addEventListener('pointerup', function () { reqUp(); });
 window.addEventListener('pointercancel', function () { reqUp(); });
 window.addEventListener('touchend', function (e) { if (e.cancelable) e.preventDefault(); reqUp(); }, { passive: false });
@@ -3402,7 +3461,12 @@ document.addEventListener('visibilitychange', function () {
   if (document.hidden) openPause();
 });
 window.addEventListener('keydown', function (e) {
-  if (e.code === 'Space' || e.key === ' ') { e.preventDefault(); if (!e.repeat) onDown(null); }
+  if (e.code === 'Space' || e.key === ' ') { e.preventDefault(); if (!e.repeat) onDown(null); return; }
+  // v0.8.1：桌面调试用 ↑ / S ＝ 划一下甩出
+  if ((e.code === 'ArrowUp' || e.code === 'KeyS') && S.state === 'play' && !e.repeat) {
+    e.preventDefault();
+    if (P.a) doRelease();
+  }
 });
 window.addEventListener('keyup', function (e) {
   if (e.code === 'Space' || e.key === ' ') { e.preventDefault(); onUp(); }
@@ -3613,6 +3677,14 @@ window.__sim = function (sec, seed) {
   };
 };
 window.__autoPlay = function (on) { autopilot = !!on; };
+/* v0.8.1 操作自检用 */
+window.__tap = function () { return pumpOnce(); };
+window.__swipe = function () { if (P.a) { doRelease(); return true; } return false; };
+window.__ctrl = function () {
+  return { onRope: !!P.a, tapCd: +tapCd.toFixed(3), taps: tapN, dive: P.dive,
+    diveT: +P.diveT.toFixed(3), ang: +P.ang.toFixed(3),
+    sp: Math.round(Math.sqrt(P.vx * P.vx + P.vy * P.vy)), state: S.state };
+};
 window.__fx = function () { return { shake: shake, flash: flash, nearGap: S.nearGap, boards: boards.length }; };
 })();
 </script>
