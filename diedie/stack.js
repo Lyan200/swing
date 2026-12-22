@@ -483,6 +483,85 @@
     return { ok: true, moved: moved };
   };
 
+  /**
+   * 无解判定（只读，不改任何状态）：用现有的 remaining / coverers 做有界搜索，
+   * 问「在槽溢出之前，还能不能再凑出三张同款」。
+   * 返回 false 表示按现在这个局面怎么点都凑不成三张 —— 该洗牌了。
+   * 搜索上限 budget，搜不完一律按「还有解」处理：宁可少提示，也不乱提示。
+   * 只把「点牌 → 进槽」走一遍，消除规则和三张判定一个字没改。
+   */
+  Game.prototype.canStillTriple = function (budget) {
+    if (this.status !== 'play') return true;
+    budget = budget || 4000;
+
+    var self = this;
+    var n = this.tiles.length;
+    var i, q;
+    // 每种牌「槽 + 暂存区」里的张数：已经 2 张的，再点一张同款就消
+    var cnt = new Int32Array(TYPES);
+    for (i = 0; i < this.tray.length; i++) cnt[this.tray[i].type]++;
+    for (i = 0; i < this.storage.length; i++) cnt[this.storage[i].type]++;
+    var trayLen = this.tray.length;
+
+    // 搜索用的局部棋盘（回溯时还原）
+    var rem = new Int32Array(n);
+    var gone = new Uint8Array(n);
+    for (i = 0; i < n; i++) {
+      gone[i] = this.tiles[i].gone ? 1 : 0;
+      if (!gone[i]) rem[i] = this.remaining[i];
+    }
+
+    var nodes = 0;
+    var seen = Object.create(null);
+    var picked = [];
+
+    function dfs() {
+      if (++nodes > budget) return true;   // 搜不完：当作还有解
+      var key = picked.join(',');
+      if (seen[key]) return false;         // 局面只由「已点走的牌」决定
+      seen[key] = 1;
+
+      // 1) 摆在桌面上的自由牌里，有一张下去就凑满三张 → 还有路
+      for (q = 0; q < n; q++) {
+        if (gone[q] || rem[q] > 0) continue;
+        if (cnt[self.tiles[q].type] >= 2) return true;
+      }
+      // 2) 槽已经 6 张：再点一张非消除牌就是输，判定无路
+      if (trayLen >= TRAY_MAX - 1) return false;
+
+      // 3) 逐张试着点：先把「槽里有 1 张」的凑成 2 张，再点新种类
+      var cand = [];
+      for (q = 0; q < n; q++) {
+        if (gone[q] || rem[q] > 0) continue;
+        if (cnt[self.tiles[q].type] >= 2) continue;   // 满三张上面已返回
+        cand.push(q);
+      }
+      cand.sort(function (a, b) { return cnt[self.tiles[b].type] - cnt[self.tiles[a].type]; });
+      for (var c = 0; c < cand.length; c++) {
+        var id = cand[c];
+        var ty = self.tiles[id].type;
+        gone[id] = 1;
+        rem[id] = 0;
+        picked.push(id);
+        var covs = self.covers[id];
+        var m;
+        for (m = 0; m < covs.length; m++) if (!gone[covs[m]]) rem[covs[m]]--;
+        cnt[ty]++;
+        trayLen++;
+        var ok = dfs();
+        cnt[ty]--;
+        trayLen--;
+        picked.pop();
+        for (m = 0; m < covs.length; m++) if (!gone[covs[m]]) rem[covs[m]]++;
+        gone[id] = 0;
+        if (ok) return true;
+      }
+      return false;
+    }
+
+    return dfs();
+  };
+
   /** 洗牌：只把「还在桌上」的牌重新发种，按当前棋盘重算一条合法顺序，保证洗后仍有解 */
   Game.prototype.shuffleTiles = function () {
     if (this.status !== 'play') return { ok: false, reason: 'over' };

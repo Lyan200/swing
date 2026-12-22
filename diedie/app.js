@@ -19,13 +19,16 @@
   var panelBtns = [];
   var view = { s: 40, ox: 0, oy: 0 };
   var layout = { board: { x: 0, y: 0, w: 0, h: 0 } };
+  var VER = '1.1.0';
   var anim = {
     time: 0,
     pops: [],          // {x,y,type,t0}
     popIn: {},         // tray item id -> t0（进槽弹一下）
     shakes: {},        // tile id -> t0
     toast: null,       // {text, until}
-    lastTrayPos: {}
+    lastTrayPos: {},
+    dead: false,       // 当前局面已经凑不出三张
+    deadAt: 0
   };
 
   var C = {
@@ -282,7 +285,7 @@
     if (opts.alpha != null) ctx.globalAlpha *= opts.alpha;
 
     var fs = r * 1.06;                     // 白底方框半边长，几乎占满一格
-    var fr = Math.max(6, r * 0.26);        // 圆角，保持方框感
+    var fr = Math.max(6, r * 0.22);        // 圆角，保持方框感（试玩报告：0.26 → 0.22 更方、更好认）
     if (opts.shadow !== false) {
       D.groundShadow(ctx, px + r * 0.05, py + fs + r * 0.03, r * 0.84, r * 0.16, opts.covered ? 0.10 : 0.20);
     }
@@ -310,7 +313,7 @@
     if (opts.covered) {
       ctx.beginPath();
       D.roundRectPath(ctx, px - fs, py - fs, fs * 2, fs * 2, fr);
-      ctx.fillStyle = 'rgba(14,9,34,0.30)';
+      ctx.fillStyle = 'rgba(14,9,34,0.36)';  // 试玩报告：被压住暗罩 0.30 → 0.36
       ctx.fill();
     }
     ctx.restore();
@@ -393,9 +396,20 @@
   }
 
   function drawTray() {
+    var now0 = performance.now();
+    // 槽里到 6 张：槽体红闪预警（0.6 秒一次、峰值透 40%）
+    var warn = game.tray.length === 6 && game.status === 'play';
+    var pulse = warn ? 0.5 + 0.5 * Math.sin(now0 / 600 * Math.PI * 2) : 0;
+
     // 底板
     roundRect(layout.trayX - 8, layout.trayY, layout.trayW + 16, layout.trayH, 16,
       'rgba(14,9,32,0.78)', 'rgba(255,255,255,0.12)');
+    if (warn) {
+      ctx.beginPath();
+      D.roundRectPath(ctx, layout.trayX - 8, layout.trayY, layout.trayW + 16, layout.trayH, 16);
+      ctx.fillStyle = 'rgba(255,64,88,' + (0.40 * pulse).toFixed(3) + ')';
+      ctx.fill();
+    }
 
     for (var i = 0; i < 7; i++) {
       var sr = traySlotRect(i);
@@ -419,6 +433,16 @@
       anim.lastTrayPos[item.id] = { x: cx, y: cy };
     }
 
+    if (warn) {
+      ctx.beginPath();
+      D.roundRectPath(ctx, layout.trayX - 8, layout.trayY, layout.trayW + 16, layout.trayH, 16);
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = 'rgba(255,104,124,' + (0.40 + 0.55 * pulse).toFixed(3) + ')';
+      ctx.stroke();
+      text('再放 1 张就满', W / 2, layout.trayY - 12, 12,
+        'rgba(255,158,172,' + (0.78 + 0.22 * pulse).toFixed(2) + ')', 'center', '700');
+    }
+
     // 暂存区
     var stX = W - 16 - 3 * 30 - 2 * 4;
     text('暂存', stX - 10, layout.stY + layout.stH / 2, 12, C.sub, 'right', '600');
@@ -439,6 +463,10 @@
 
   function drawProps() {
     var names = ['洗牌', '撤回', '移出三张'];
+    var now = performance.now();
+    // 无解时洗牌键金色呼吸：只点亮，不代点
+    var lit = anim.dead && game.props.shuffle > 0 && game.status === 'play';
+    var breath = 0.5 + 0.5 * Math.sin(now / 700 * Math.PI);
     for (var i = 0; i < 3; i++) {
       var b = layout.props[i];
       var left = propState(i);
@@ -446,6 +474,17 @@
       roundRect(b.x, b.y, b.w, b.h, 14,
         used ? 'rgba(255,255,255,0.04)' : 'rgba(255,255,255,0.09)',
         used ? 'rgba(255,255,255,0.06)' : C.line);
+      if (i === 0 && lit) {
+        ctx.save();
+        ctx.shadowColor = 'rgba(255,203,96,0.80)';
+        ctx.shadowBlur = 6 + 10 * breath;
+        ctx.beginPath();
+        D.roundRectPath(ctx, b.x, b.y, b.w, b.h, 14);
+        ctx.lineWidth = 2.2;
+        ctx.strokeStyle = 'rgba(255,206,104,' + (0.55 + 0.45 * breath).toFixed(2) + ')';
+        ctx.stroke();
+        ctx.restore();
+      }
       var cx = b.x + 24, cy = b.y + b.h / 2;
       ctx.save();
       ctx.strokeStyle = used ? 'rgba(255,255,255,0.30)' : C.ink;
@@ -473,6 +512,14 @@
       text(names[i], b.x + 42, cy - 8, 14, used ? 'rgba(255,255,255,0.35)' : C.ink, 'left', '700');
       text(used ? '看视频 +1' : '×1', b.x + 42, cy + 10, 11,
         used ? 'rgba(255,255,255,0.30)' : C.sub, 'left', '500');
+    }
+
+    // 无解提示：飘在洗牌键上方（只提示，等玩家自己点）
+    if (lit) {
+      var b0 = layout.props[0];
+      var hy = layout.trayY - 12 - Math.abs(Math.sin(now / 700 * Math.PI)) * 3;
+      text('没路了，洗一下', b0.x + b0.w / 2, hy, 12,
+        'rgba(255,214,120,' + (0.70 + 0.30 * breath).toFixed(2) + ')', 'center', '700');
     }
   }
 
@@ -523,6 +570,123 @@
 
   function toast(msg) {
     anim.toast = { text: msg, until: performance.now() + 1700 };
+  }
+
+  /* ---------------- 首次进关的 3 秒操作动图 ---------------- */
+
+  var INTRO_KEY = 'mengchong_stack_intro1';
+  var intro = { active: false, t0: 0, dur: 3000 };
+
+  function introSeen() {
+    try { return localStorage.getItem(INTRO_KEY) === '1'; } catch (e) { return true; }
+  }
+  function markIntroSeen() {
+    try { localStorage.setItem(INTRO_KEY, '1'); } catch (e) {}
+  }
+  function maybeStartIntro() {
+    if (level !== 0 || introSeen()) return;
+    intro.active = true;
+    intro.t0 = performance.now();
+  }
+  function endIntro() {
+    if (!intro.active) return;
+    intro.active = false;
+    markIntroSeen();
+  }
+
+  function drawIntro(now) {
+    var e = now - intro.t0;
+    if (e >= intro.dur) { endIntro(); return; }
+
+    ctx.save();
+    ctx.fillStyle = 'rgba(6,3,16,0.74)';
+    ctx.fillRect(0, 0, W, H);
+
+    var cw = Math.min(W - 40, 344);
+    var cx = (W - cw) / 2;
+    var ch = Math.min(392, H - 80);
+    var cy = (H - ch) / 2;
+    roundRect(cx, cy, cw, ch, 24, 'rgba(24,17,48,0.97)', 'rgba(255,255,255,0.14)');
+    text('3 秒看懂怎么玩', W / 2, cy + 36, 19, C.ink, 'center', '800');
+
+    var r = 22;
+    var topX = W / 2, topY = cy + 104;
+    var b1x = W / 2 - 36, b1y = cy + 150;
+    var b2x = W / 2 + 36, b2y = cy + 150;
+
+    var gap2 = 4, slotH = 44;
+    var slotY = cy + ch - 112;
+    var sw = (cw - 36 - gap2 * 6) / 7;
+    var sx0 = cx + 18;
+    function slotC(i) { return { x: sx0 + i * (sw + gap2) + sw / 2, y: slotY + slotH / 2 }; }
+
+    var phaseFill = e >= 2150;
+    // 七格槽（第四段逐格变红）
+    var filled = phaseFill ? Math.min(7, Math.floor((e - 2150) / 95) + 1) : 0;
+    for (var i = 0; i < 7; i++) {
+      var sx = sx0 + i * (sw + gap2);
+      var hot = i < filled;
+      roundRect(sx, slotY, sw, slotH, 8,
+        hot ? 'rgba(255,74,96,0.26)' : 'rgba(255,255,255,0.05)',
+        hot ? 'rgba(255,124,142,0.85)' : 'rgba(255,255,255,0.16)');
+      if (hot && i >= 3) {
+        // 红色小圆点示意「塞满的是不一样的牌」
+        ctx.beginPath();
+        ctx.arc(sx + sw / 2, slotY + slotH / 2, 8, 0, TAU);
+        ctx.fillStyle = 'rgba(255,120,140,0.55)';
+        ctx.fill();
+      }
+    }
+
+    if (e < 1500) {
+      // 第一段：手指点最上面那张；下面的两张是被压住的
+      drawTilePuck(b1x, b1y, r, 1, { covered: true, alpha: 0.85 });
+      drawTilePuck(b2x, b2y, r, 2, { covered: true, alpha: 0.85 });
+      var flyK = e < 800 ? 0 : D.easeOutCubic(Math.min(1, (e - 800) / 320));
+      var sc0 = slotC(0);
+      var px2 = topX + (sc0.x - topX) * flyK;
+      var py2 = topY + (sc0.y - topY) * flyK;
+      drawTilePuck(px2, py2, r * (1 - 0.34 * flyK), 0, { shadow: flyK === 0 });
+      if (e >= 1050) {
+        var k1 = Math.min(1, (e - 1050) / 200);
+        drawTilePuck(slotC(1).x, slotC(1).y, r * 0.66 * (0.72 + 0.28 * k1), 0, { shadow: false });
+      }
+      if (e >= 1220) {
+        var k2 = Math.min(1, (e - 1220) / 200);
+        drawTilePuck(slotC(2).x, slotC(2).y, r * 0.66 * (0.72 + 0.28 * k2), 0, { shadow: false });
+      }
+      if (e < 800) {
+        var pk = 0.5 + 0.5 * Math.sin(e / 120);
+        ctx.beginPath();
+        ctx.arc(topX, topY, r + 10 + pk * 3, 0, TAU);
+        ctx.strokeStyle = 'rgba(255,214,120,' + (0.55 + 0.35 * pk).toFixed(2) + ')';
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+      }
+    } else if (e < 2150) {
+      // 第三段：三张同款在槽里闪金光，一起消掉
+      var kk = Math.min(1, (e - 1500) / 280);
+      var pop = e > 1900 ? Math.max(0, 1 - (e - 1900) / 250) : 1;
+      for (var s = 0; s < 3; s++) {
+        var sc3 = slotC(s);
+        ctx.beginPath();
+        ctx.arc(sc3.x, sc3.y, r * 0.78 + 5 * kk, 0, TAU);
+        ctx.strokeStyle = 'rgba(255,214,120,' + (0.55 + 0.40 * kk).toFixed(2) + ')';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        if (pop > 0) drawTilePuck(sc3.x, sc3.y - (1 - pop) * 12, r * 0.66 * pop, 0, { shadow: false, alpha: pop });
+      }
+    }
+
+    var cap = e < 800 ? '① 点一张没被压住的牌'
+      : e < 1500 ? '② 牌进下面的 7 格槽'
+      : e < 2150 ? '③ 同款凑满 3 张自动消除'
+      : '④ 槽塞满 7 张，本关失败';
+    text(cap, W / 2, cy + 208, 15, C.ink, 'center', '700');
+    text('灰掉的牌被压着，点不动', W / 2, cy + 234, 12, C.sub, 'center', '500');
+
+    text('点任意处跳过', W / 2, cy + ch - 16, 12, 'rgba(185,175,217,0.85)', 'center', '500');
+    ctx.restore();
   }
 
   /* ---------------- 面板 ---------------- */
@@ -652,6 +816,15 @@
     return best;
   }
 
+  /** 每落一张牌判一次「剩余局面还能不能再凑三张」，无解就把洗牌键点亮 */
+  function updateDeadlock() {
+    if (!game || panel) return;
+    if (game.status !== 'play') { anim.dead = false; return; }
+    var was = anim.dead;
+    anim.dead = !game.canStillTriple();
+    if (anim.dead && !was) anim.deadAt = performance.now();
+  }
+
   function pickTile(id) {
     if (!game || panel) return;
     var t = game.tiles[id];
@@ -676,12 +849,16 @@
       }
     }
     if (res.status === 'win') {
+      anim.dead = false;
       panel = 'win';
       saveProgress(Math.min(9, Math.max(loadProgress(), level + (level < 9 ? 1 : 0))));
       buzz(30);
     } else if (res.status === 'lose') {
+      anim.dead = false;
       panel = 'lose';
       buzz(60);
+    } else {
+      updateDeadlock();
     }
   }
 
@@ -704,25 +881,35 @@
       else if (res.reason === 'empty') toast('槽里还没有牌');
       else if (res.reason === 'storageFull') toast('暂存区已经满了');
     }
+    if (res && res.ok) {
+      if (k === 0) anim.dead = false;   // 洗过牌，盘面重新有解
+      else updateDeadlock();
+    }
   }
 
-  function reloadLevel(lv) {
+  function reloadLevel(lv, seed) {
     level = Math.max(0, Math.min(9, lv));
-    game = new S.Game(level);
+    game = new S.Game(level, seed);
     anim.pops = [];
     anim.popIn = {};
     anim.shakes = {};
     anim.lastTrayPos = {};
+    anim.dead = false;
     panel = null;
     fitBoard();
+    maybeStartIntro();
   }
 
   function onTap(x, y) {
+    if (intro.active) { endIntro(); return; }   // 动图可跳过
     if (panel) {
       for (var i = panelBtns.length - 1; i >= 0; i--) {
         var b = panelBtns[i];
         if (inRect(x, y, b)) {
-          if (b.id === 'go' || b.id === 'close') panel = null;
+          if (b.id === 'go' || b.id === 'close') {
+            panel = null;
+            if (b.id === 'go') maybeStartIntro();
+          }
           else if (b.id === 'next') {
             if (level >= 9) reloadLevel(0);
             else reloadLevel(level + 1);
@@ -773,6 +960,7 @@
     drawPops();
     drawToast();
     if (panel) drawPanel();
+    else if (intro.active) drawIntro(now);
     requestAnimationFrame(frame);
   }
 
@@ -802,6 +990,13 @@
     tap: function (x, y) { onTap(x, y); },
     view: function () { return { s: view.s, ox: view.ox, oy: view.oy, board: layout.board }; },
     panelButtons: function () { return panelBtns.slice(); },
-    newGame: function (lv) { reloadLevel(lv); }
+    newGame: function (lv, seed) { reloadLevel(lv, seed); },
+    version: function () { return VER; },
+    dead: function () { return anim.dead; },
+    canStill: function () { return game.canStillTriple(); },
+    introState: function () { return { active: intro.active, seen: introSeen() }; },
+    introReset: function () { try { localStorage.removeItem(INTRO_KEY); } catch (e) {} },
+    introStart: function () { intro.active = false; maybeStartIntro(); return intro.active; },
+    layout: function () { return { trayY: layout.trayY, trayX: layout.trayX, trayW: layout.trayW, props: layout.props.slice() }; }
   };
 })();
