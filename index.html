@@ -117,13 +117,20 @@
      3) 标题副标题按实际字宽缩到屏宽 78% 以内，320 宽不再顶满屏；
      4) 开局提示与帮助页补「先左右荡起来、等金色那段亮再上划」——静止直接用力上划
         实测 67/67 必摔，这是教程缺的一句话。
+   v0.9.3 复测残留（QA 报的不影响上线的三条，修两条）：
+     1) 粗手点按的抖动尾巴（振幅 ×1.5、两轴同放大，>56 px）被横划规则吃掉，
+        点一下没跳（40/24,729 = 0.16%）：横划新增「竖向跨度 ≤ 横向跨度 − 12 px」，
+        横竖差不多长的整段按点按处理；代价是 30–45° 斜划也回到点按跳（安全、有反应）；
+     2) 320 宽「?」热区偏小（实测 34–38 px）：热区半径 76 → 92 世界单位
+        （320 宽约 54 css 直径），其余按钮不动；
+     3) 30–45° 斜划由「横向荡」回到「点按跳」——与粗手抖动几何上分不开，取安全的一边。
    ========================================================================= */
 (function () {
 'use strict';
 
 /* ---------------------------------------------------------------- 基础工具 */
 var VW = 1080;
-var VER = 'v0.9.2';            // 标题页右下角常驻，用来确认手上是不是最新版
+var VER = 'v0.9.3';            // 标题页右下角常驻，用来确认手上是不是最新版
 var cv = document.getElementById('c');
 var ctx = cv.getContext('2d', { alpha: false });
 
@@ -2445,7 +2452,9 @@ function rrPath(x, y, w, h, r) {
 function rr(x, y, w, h, r) { rrPath(x, y, w, h, r); ctx.fill(); }
 
 function muteBtn() { return { x: VW - 42 - 46, y: viewH - safeBotL - 92, r: 46, hit: 76 }; }
-function helpBtn() { return { x: VW - 42 - 46, y: safeTopL + 22 + 46, r: 46, hit: 76 }; }
+/* v0.9.3：320 宽时热区半径 76 世界单位 ≈ 23 css px（直径 45，贴边只剩 3 px），
+   复测实测 34–38 px；提到 92 世界单位（320 宽 ≈ 27 css 半径、54 直径），右下角空旷不影响别的按钮 */
+function helpBtn() { return { x: VW - 42 - 46, y: safeTopL + 22 + 46, r: 46, hit: 92 }; }
 function uiScale() { return clamp(viewH / 1917, 0.55, 1.15); }   // 320 宽 = 1，桌面矮窗自动缩
 function menuBtns(f) {
   var u = uiScale();
@@ -3730,7 +3739,11 @@ function onMove(e) {
   var hRun = Math.max(press.mx - press.x, press.x - press.mn);
   var vRun = press.my - press.mny;
   if (hRun < SIDE_MIN) return;                 // v0.9.2：72 → 56
-  if (vRun > hRun) return;
+  /* v0.9.3：竖向跨度必须比横向跨度小 12 px 才算横划。粗手点按的抖动尾巴
+     （振幅 ×1.5、两轴同时放大）横竖几乎一样长，会卡在 vRun≤hRun 里被当成横划、
+     点一下没跳（复测 40/24,729 = 0.16%）；留 12 px 余量后这类整段按点按处理。
+     代价：30–45° 的斜划也回到点按跳（安全、有反应），不再是横向荡。 */
+  if (vRun > hRun - 12) return;
   var since = x - press.slsx;
   if (typeof press.slsx !== 'number' || Math.abs(since) < SWIPE_SIDE) return;
   if (sideKick(since > 0 ? 1 : -1, since)) { press.slsx = x; press.sideN++; }
