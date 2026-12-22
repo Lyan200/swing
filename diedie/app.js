@@ -285,16 +285,22 @@
       D.groundShadow(ctx, px + r * 0.10, py + r * 0.56, r * 0.92, r * 0.24, opts.covered ? 0.14 : 0.28);
     }
     D.puckSide(ctx, px, py + r * 0.035, r, sp.fur2);
-    // 每张牌一圈边框：画在动物底下、贴住牌的轮廓，叠在一起也能看清各自边界
+    // 每张牌外围一圈正方形边框：包住整张牌，叠在一起也能看清各自边界
+    var fs = r * 1.10;                     // 方框半边长
+    var fy = py - r * 0.02;                // 方框中心（对齐整张牌）
+    var fr = Math.max(6, r * 0.28);        // 圆角，别太圆，保持方框感
+    var lwDark = Math.max(1.4, r * 0.045);
+    var lwFace = Math.max(2.6, r * 0.10);
     ctx.beginPath();
-    ctx.arc(px, py - r * 0.085, r * 1.03, 0, TAU);
-    ctx.lineWidth = Math.max(2.6, r * 0.10);
-    ctx.strokeStyle = opts.covered ? 'rgba(124,116,152,0.78)' : 'rgba(255,241,213,0.95)';
+    D.roundRectPath(ctx, px - fs, fy - fs, fs * 2, fs * 2, fr);
+    ctx.lineWidth = lwDark;
+    ctx.strokeStyle = 'rgba(9,6,22,0.62)';
     ctx.stroke();
+    var fi = fs - lwDark;
     ctx.beginPath();
-    ctx.arc(px, py - r * 0.085, r * 1.085, 0, TAU);
-    ctx.lineWidth = Math.max(1.4, r * 0.045);
-    ctx.strokeStyle = 'rgba(9,6,22,0.6)';
+    D.roundRectPath(ctx, px - fi, fy - fi, fi * 2, fi * 2, Math.max(4, fr - lwDark));
+    ctx.lineWidth = lwFace;
+    ctx.strokeStyle = opts.covered ? 'rgba(124,116,152,0.82)' : 'rgba(255,241,213,0.95)';
     ctx.stroke();
     D.drawTileAnimal(ctx, type, px, py - r * 0.085, r);
     D.gloss(ctx, px, py - r * 0.085, r, 0.22);
