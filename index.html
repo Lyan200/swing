@@ -66,6 +66,11 @@
      3) 空中点一下＝俯冲 0.42 s（原来是按住一直俯冲到抓绳）；
      4) 加力手感：每一下有短促「咚」声 + 圈一圈的金环脉冲，不再有长按的风声。
      锚点生成、判定、分数、彩蛋、灯门一个数没动。
+   v0.8.2 真机反馈「没办法点，点了就掉」（2026-12-22 录屏：每局 2 米、面板写「松手早了」）：
+     根因是 v0.8.1 把「手指移动 30 px」当作划一下，真机点按时指尖会滑十几到几十像素，
+     于是每次点按都被判成甩出。现在只有「竖直向上、46 px 以上、0.34 s 内」的快速划动
+     才算甩出；横滑、下拖、页面回弹、抬手前又拉回起点、指针坐标异常（webview 给 0 或
+     设备像素）一律按「点一下」处理。玩法、物理、判定、分数一个数没动。
    全部画面由 Canvas 2D 代码绘制，不用任何外部图片 / 字体 / 音频文件。
    ========================================================================= */
 (function () {
@@ -362,7 +367,13 @@ var PUMP = 3100;           // v0.8.1 起不再用（点按改成一次冲量 PUM
 var PUMP_KICK = 560;       // 一次点按给的切向冲量（px/s）
 var TAP_CD = 0.22;         // 两次点按最短间隔
 var DIVE_TAP = 0.42;       // 空中点一下＝俯冲多久
-var SWIPE_D = 30;          // 手指移动超过这么多就算「划」，不算「点」
+/* v0.8.2：只有「明确往上快速一划」才算甩出；手指任何别的走位都只当点一下。
+   真机上点按时指尖常常滑十几到几十像素（v0.8.1 的 30 px 四向阈值会把它误判成划，
+   点一下就飞出去摔死），所以：方向必须向上、距离 46 px 起、时间 0.34 s 内。 */
+var SWIPE_UP = 46;         // 竖直方向至少上移这么多
+var SWIPE_T = 340;         // 而且要在 0.34 s 内划完
+var SWIPE_FAR = 320;       // 单次指针位移超过这个数＝坐标异常（webview 会报 0 或设备像素），不当划
+var SWIPE_D = SWIPE_UP;    // 兼容旧调试脚本的名字
 var VMAX = 1520;
 var GRAB_R = 168;      // 磁吸半径（实测：122 时松手窗口只有 13°，太苛刻；155 时 25–60°）
 var DIVE_MUL = 2.2;        // 空中俯冲：重力倍率
@@ -434,7 +445,7 @@ var eggFx = { on: false, t: 0, wait: 0, dur: 0, idx: 0, seed: 0, hidden: false, 
 var eggHiddenNow = false;                       // 本页是否在正常那一发之后再放第七盏灯
 var P = { x: 0, y: 253, vx: 0, vy: 0, a: null, ropeLen: 290, holding: false, ang: 0, holdT: 0, dive: false, diveT: 0 };
 /* v0.8.1：点按状态。tapCd＝这一下点完的冷却，tapFx＝金环脉冲剩余时间，tapN＝本局点了几下 */
-var tapCd = 0, tapFx = 0, tapN = 0;
+var tapCd = 0, tapFx = 0, tapN = 0, swipeN = 0;   // swipeN＝本局靠「往上划」甩出几次
 var camX = 0, camY = 0, camTY = 0;
 var shake = 0, flash = 0;
 var helpOpen = false, helpReturn = 'play';
@@ -3381,7 +3392,10 @@ function onDown(e) {
   Sfx.init();
   if (P.a) {
     // v0.8.1：按下先不加力，等抬手才知道是「点」（荡一下）还是「划」（甩出去）
-    press = { x: (e && e.clientX) || 0, y: (e && e.clientY) || 0, swipe: false,
+    // v0.8.2：起点坐标不可信（webview 偶尔给 undefined / 0）时记成 bad，抬手一定按「点」处理
+    var cx = (e && typeof e.clientX === 'number' && isFinite(e.clientX)) ? e.clientX : null;
+    var cy = (e && typeof e.clientY === 'number' && isFinite(e.clientY)) ? e.clientY : null;
+    press = { x: cx, y: cy, lx: cx, ly: cy, swipe: false, bad: (cx === null || cy === null),
       t0: (window.performance && performance.now) ? performance.now() : Date.now() };
   } else {
     // v0.8.1：空中点一下＝俯冲一下（0.42 s），不再需要一直按住
@@ -3393,22 +3407,40 @@ function onUp() {
   var pr = press;
   press = null;
   if (P.a) {
-    if (pr && pr.swipe) doRelease();   // 在绳上划一下＝松手甩出
+    /* v0.8.2：先看这一把算不算「划」。
+       ① 起点坐标不可信（bad）→ 一定按点；
+       ② 划出去了但抬手前又被拉回来（上移不足 SWIPE_UP 的六成）→ 也按点；
+       ③ 只有真正「往上划出去」才甩出。点按再也不能把荡变成摔。 */
+    var swipe = false;
+    if (pr && pr.swipe && !pr.bad) {
+      var mvy = (typeof pr.ly === 'number' && typeof pr.y === 'number') ? (pr.ly - pr.y) : 0;
+      swipe = (mvy <= -SWIPE_UP * 0.6);
+    }
+    if (swipe) { swipeN++; doRelease(); }   // 往上划一下＝松手甩出
     else pumpOnce();                   // 点一下＝荡一下
   }
   P.holding = false;
   Sfx.holdOff();
 }
-/* v0.8.1：按下之后手指移动超过 SWIPE_D 就记成「划」。
-   只用它区分点 / 划，抬手时才真正执行动作，所以拖动不会把荡变成甩。 */
+/* v0.8.2：只有「往上」的快速划动才算甩出。
+   真机点按时指尖会滑十几到几十像素，v0.8.1 用四向 30 px 阈值，结果点一下就飞出去摔了
+   （她 2026-12-22 录屏：每局 2 米、死亡面板写「松手早了」）。现在：
+   · 方向必须向上（dy ≤ -SWIPE_UP），横向偏移不超过竖直的 1.8 倍；
+   · 0.34 s 内划完才算快划；
+   · 位移超过 SWIPE_FAR 视为坐标异常（有的 webview 给设备像素或 0），整次按「点」处理；
+   · 抬手时手指已经回到起点附近，也按「点」处理。
+   任何别的走位——横着滑、往下拖、页面回弹、长按抖动——都不会再把人甩出去。 */
 function onMove(e) {
-  if (!press || press.swipe) return;
+  if (!press || press.bad) return;   // 已判定为「划」也继续记最新位置，抬手时才知道手指停在哪儿
   var t = (e.changedTouches && e.changedTouches[0]) || (e.touches && e.touches[0]) || e;
-  var dx = (t.clientX || 0) - press.x, dy = (t.clientY || 0) - press.y;
-  /* 只认「快划」：0.4 s 内移动超过 SWIPE_D 才算甩出。慢慢拖一大段（手滑、擦屏）
-     不会被当成松手，抬手时照旧按「点一下」处理，不会莫名其妙飞出去。 */
+  var x = t && t.clientX, y = t && t.clientY;
+  if (typeof x !== 'number' || typeof y !== 'number' || !isFinite(x) || !isFinite(y)) { press.bad = true; return; }
+  press.lx = x; press.ly = y;
+  if (press.swipe) return;
+  var dx = x - press.x, dy = y - press.y;
+  if (Math.abs(dx) > SWIPE_FAR || Math.abs(dy) > SWIPE_FAR) { press.bad = true; return; }
   var nowT = (window.performance && performance.now) ? performance.now() : Date.now();
-  if (nowT - press.t0 <= 400 && dx * dx + dy * dy >= SWIPE_D * SWIPE_D) press.swipe = true;
+  if (nowT - press.t0 <= SWIPE_T && dy <= -SWIPE_UP && Math.abs(dx) <= Math.abs(dy) * 1.8) press.swipe = true;
 }
 /* v0.7.9 输入双通道：小红书 / 微信这类全屏 webview 会把画布上的长按、
    拖动当成自己的手势（按住＝没有反应，或者弹出分享面板）。所以
@@ -3681,7 +3713,7 @@ window.__autoPlay = function (on) { autopilot = !!on; };
 window.__tap = function () { return pumpOnce(); };
 window.__swipe = function () { if (P.a) { doRelease(); return true; } return false; };
 window.__ctrl = function () {
-  return { onRope: !!P.a, tapCd: +tapCd.toFixed(3), taps: tapN, dive: P.dive,
+  return { onRope: !!P.a, tapCd: +tapCd.toFixed(3), taps: tapN, swipes: swipeN, dive: P.dive,
     diveT: +P.diveT.toFixed(3), ang: +P.ang.toFixed(3),
     sp: Math.round(Math.sqrt(P.vx * P.vx + P.vy * P.vy)), state: S.state };
 };
