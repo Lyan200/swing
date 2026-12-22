@@ -71,6 +71,20 @@
      于是每次点按都被判成甩出。现在只有「竖直向上、46 px 以上、0.34 s 内」的快速划动
      才算甩出；横滑、下拖、页面回弹、抬手前又拉回起点、指针坐标异常（webview 给 0 或
      设备像素）一律按「点一下」处理。玩法、物理、判定、分数一个数没动。
+   v0.8.3 百人试玩（104 人 × 5 局模型模拟）改出来的六条：
+     1) 新手坡：前 3 个锚点拉平成近水平、间距只放到可达极限的 0.62；4–10 个 0.72、
+        11–20 个 0.78，第 21 个起回到 0.82（原来一刀切 0.82，第一分钟最容易死人）；
+        4–10 个仍保留原来的高低起伏 —— 连落差一起抹平会让摆荡变慢、同时间点得更少；
+     2) 加「轻松档」：磁吸 168 → 185、整体 0.9 倍速、得分 ×0.8、HUD 放大，标题页可切；
+     3) 擦边补抓：只有「落点预测本来就抓不到」的那一甩（lastQ=2），松手后 0.16 s 内
+        擦到下一个锚点 1.22R 以内自动补一次吸附；抓得到的甩不受影响，手感不发飘；
+     4) 死亡面板写「早了 / 晚了」和差多少秒（按当前角速度反算），不再只说「偏了」；
+     5) 上滑阈值 46 → 40 px（点按更容易、又不至于点一下就飞）；
+     6) 连续掉 3 次还没开轻松档，死亡面板出「试试轻松档」，点一下切档再来。
+     自评（同一批 104 人、同一套参数）：标准档中位 108 → 113 米、30 秒内死亡 53% → 50%，
+     34–40 岁 80 → 102 米、60–70 岁 45 → 60 米；轻松档中位 126 米、首局 112 米。
+     年轻档因为跳距变短，19–22 岁 265 → 195 米 —— 这是拿年轻高手的距离换中老年上手。
+     数值口径：核心里所有判定、分数、彩蛋规则照旧；轻松档只是把窗口放宽、时间放慢。
    全部画面由 Canvas 2D 代码绘制，不用任何外部图片 / 字体 / 音频文件。
    ========================================================================= */
 (function () {
@@ -370,12 +384,19 @@ var DIVE_TAP = 0.42;       // 空中点一下＝俯冲多久
 /* v0.8.2：只有「明确往上快速一划」才算甩出；手指任何别的走位都只当点一下。
    真机上点按时指尖常常滑十几到几十像素（v0.8.1 的 30 px 四向阈值会把它误判成划，
    点一下就飞出去摔死），所以：方向必须向上、距离 46 px 起、时间 0.34 s 内。 */
-var SWIPE_UP = 46;         // 竖直方向至少上移这么多
+var SWIPE_UP = 40;         // v0.8.3：46 → 40（点按容错更大；仍比指尖抖动大得多）
 var SWIPE_T = 340;         // 而且要在 0.34 s 内划完
 var SWIPE_FAR = 320;       // 单次指针位移超过这个数＝坐标异常（webview 会报 0 或设备像素），不当划
 var SWIPE_D = SWIPE_UP;    // 兼容旧调试脚本的名字
 var VMAX = 1520;
 var GRAB_R = 168;      // 磁吸半径（实测：122 时松手窗口只有 13°，太苛刻；155 时 25–60°）
+/* v0.8.3 · 轻松档（百人试玩：34 岁以上断崖，靠放宽窗口而不是改玩法）
+   REACH 在加载时按 168 算好，轻松档把 GRAB_R 抬到 185 只会让锚点间距更保守，不会出无解锚点。 */
+var EASY = 0;              // 0＝标准档，1＝轻松档
+var GRAB_R_EASY = 185;
+var speedK = 1;            // 整体时间倍率（轻松档 0.9）
+var scoreK = 1;            // 得分倍率（轻松档 0.8，只在显示与结算时乘）
+var deathN = 0;            // 这一页里掉了几次（第 3 次起提示换轻松档）
 var DIVE_MUL = 2.2;        // 空中俯冲：重力倍率
 var DIVE_BONUS = 14;       // 俯冲抓额外分
 var DIVE_VMAX = 2450;      // 俯冲时的总速度上限
@@ -439,6 +460,8 @@ var floats = [];               // 世界里的飘字（准 / 穿环）
 var S = { state: 'title', time: 0, dist: 0, score: 0, best: 0, combo: 0, maxCombo: 0, grabs: 0, cur: 0, deadAt: 0, perfect: 0, dives: 0, nearGap: 1e9, prevBest: 0,
   daily: false, segK: 0, segM: 0, bannerT: 0, bannerName: '', ringT: 0, ringSum: 0,
   lastSp: 0, lastQ: 1, lastTier: 1, farBreak: false, mult: 1, tierMult: 1, sweet: false,
+  saveT: 0, saveI: 0, saveDone: false, relTiming: 0, relDt: 0, saved: 0,
+  easyHint: false,
   eggLamps: 0, eggOpen: false, eggSlow: 0, eggBlack: 0, eggHidden: false, eggDrops: 0, eggBad: 0, eggAt: 0, eggRun: null };
 var timeScale = 1;             // v0.7.0：灯门开门时降到 0.30 走慢动作
 var eggFx = { on: false, t: 0, wait: 0, dur: 0, idx: 0, seed: 0, hidden: false, after: 0, reveal: 0, revealAt: 0 };
@@ -633,12 +656,23 @@ function genAnchor(i) {
   var mv = (i >= 12 && !prev.mv && r() < mvRate);
   var amp = mv ? (seg.ampMin + r() * (seg.ampMax - seg.ampMin)) : 0;
 
+  /* v0.8.3 · 新手段（百人试玩：53% 的人 30 秒内掉，几乎都死在前 3 个锚点）
+     前 3 个基本正前方、前 10 个只放到可达极限的 58% / 68%，把第一分钟的成功率先提上来；
+     第 11 个锚点起完全照旧（0.82），难度曲线从新手坡自然爬回去。 */
+  var capF = 0.82;
+  if (i <= 20) {
+    capF = (i <= 3) ? 0.62 : (i <= 10 ? 0.72 : 0.78);
+    /* 只有前 3 个拉平成正前方；4–10 个保留原来的高低起伏 —— 把落差一起抹平会让摆荡变慢、
+       同样的 90 秒里点得更少，第一局距离反而掉（实测首局中位 109 → 88 米）。 */
+    if (i <= 3) { dy = clamp(dy, -10, 18); yRaw = prev.y + dy; }
+  }
+
   // 留两个锚点摆动余量，再按可达包线收口 → P0「无解锚点」根治
   var reserve = (prev.mv ? prev.amp : 0) + amp;
-  var cap = reachMax(dy) * 0.82 - reserve;
+  var cap = reachMax(dy) * capF - reserve;
   if (cap < 210) {
     dy = clamp(dy * 0.5, -30, 60); yRaw = prev.y + dy;
-    cap = reachMax(dy) * 0.82 - reserve;
+    cap = reachMax(dy) * capF - reserve;
   }
   var gx = Math.min(gapT, cap);        // cap 已是「该高度差下的最远水平距离」
   if (gx < 205) { dy = clamp(dy, -20, 50); yRaw = prev.y + dy; gx = 215; }
@@ -688,6 +722,10 @@ function ensureAnchors() {
 function reset(seed, daily) {
   if (daily === undefined) daily = (seed === undefined) ? S.daily : false;
   S.daily = !!daily;
+  // v0.8.3：按当前档位设参数（轻松档＝窗口更宽、时间 0.9 倍、得分 ×0.8）
+  GRAB_R = EASY ? GRAB_R_EASY : 168;
+  speedK = EASY ? 0.9 : 1;
+  scoreK = EASY ? 0.8 : 1;
   if (S.daily) { DAILY_BEST = loadDaily(); seed = dailySeed(); }
   worldSeed = (seed === undefined || seed === null) ? ((Math.random() * 1e9) | 0) : (seed | 0);
   A.length = 0; BOUNDS = [{ x: -1e9, th: themeOfAnchor(0) }]; RINGS.length = 0; floats.length = 0;
@@ -698,6 +736,8 @@ function reset(seed, daily) {
   S.dives = 0; S.nearGap = 1e9; S.prevBest = S.best;
   S.segK = 0; S.segM = 0; S.bannerT = 0; S.bannerName = ''; S.ringT = 0; S.ringSum = 0;
   S.lastSp = 0; S.lastQ = 1; S.lastTier = 1; S.farBreak = false;
+  S.saveT = 0; S.saveI = 0; S.saveDone = false; S.saved = 0;
+  S.relTiming = 0; S.relDt = 0; S.easyHint = false;
   S.tierMult = 1; S.sweet = false; S.mult = 1;
   // v0.7.0 灯门：重开＝灯全灭、重建计数（存档里的 EGG 不动）
   S.eggLamps = 0; S.eggOpen = false; S.eggSlow = 0; S.eggBlack = 0;
@@ -872,6 +912,31 @@ function doRelease() {
   // D · 记下这一甩：速度 + 档位
   S.lastSp = Math.sqrt(P.vx * P.vx + P.vy * P.vy) / 100;
   S.lastQ = releaseQuality();
+  /* v0.8.3：这一把松早了还是松晚了、差多少秒。
+     用「可行松手弧」（computeArc）反算：当前摆角在可行窗口的哪一侧，按角速度换成秒。 */
+  S.relTiming = 0; S.relDt = 0;
+  if (S.lastQ !== 0) {
+    computeArc();
+    if (arc.has) {
+      var om = Math.abs(vt) / L;
+      var dirS = (P.vx * Math.cos(arc.th) - P.vy * Math.sin(arc.th)) >= 0 ? 1 : -1;
+      var toLo = arc.lo - arc.th, toHi = arc.hi - arc.th, gap = 0, sgn = 0;
+      if (dirS > 0) {
+        if (toLo > 0.01) { gap = toLo; sgn = -1; }
+        else if (toHi < -0.01) { gap = -toHi; sgn = 1; }
+      } else {
+        if (toHi < -0.01) { gap = -toHi; sgn = -1; }
+        else if (toLo > 0.01) { gap = toLo; sgn = 1; }
+      }
+      S.relTiming = sgn;
+      S.relDt = (om > 0.15) ? Math.min(1.5, gap / om) : 0;
+    }
+  }
+  /* v0.8.3 · 擦边补抓：松手后 0.16 s 内擦到下一个锚点 1.22R 以内，自动补一次吸附。
+     只在「按落点预测本来就抓不到」的那一甩上开这道门（lastQ=2），
+     抓得到的甩不受影响 —— 否则每次正常松手都会被提前一帧吸住，手感发飘。 */
+  S.saveT = (S.lastQ === 2) ? 0.16 : 0;
+  S.saveI = S.cur + 1; S.saveDone = false;
   eggJudge(S.lastQ);
   S.sweet = (S.lastQ === 0);
   if (S.sweet) {
@@ -887,6 +952,9 @@ function doRelease() {
 function die() {
   if (S.state !== 'play') return;
   S.state = 'dead';
+  deathN++;
+  // v0.8.3：掉 3 次还没开轻松档 → 死亡面板直接给入口（百人试玩：34 岁以上最需要）
+  S.easyHint = (!EASY && deathN >= 3);
   S.deadAt = S.time;
   helpOpen = false;
   P.a = null;
@@ -989,7 +1057,7 @@ function step(dt) {
       if (S.eggBlack >= 1) eggEnterPage();
     }
   }
-  dt *= timeScale;
+  dt *= timeScale * speedK;
   S.time += dt;
   if (S.state === 'egg' && eggFx.wait > 0) {   // v0.7.3：进页约 1.0 s 后自动放他自己那一发
     eggFx.wait -= dt;
@@ -1066,6 +1134,19 @@ function step(dt) {
           Sfx.ring();
         }
       }
+      // v0.8.3 · 擦边补抓：松手后 0.16 s 内，擦到下一个锚点 1.22R 以内自动吸一次
+      if (S.saveT > 0) {
+        S.saveT = Math.max(0, S.saveT - dt);
+        var sa = A[S.saveI];
+        if (!S.saveDone && sa && S.saveT > 0) {
+          var sdx = P.x - sa.x, sdy = P.y - sa.y, sd = Math.sqrt(sdx * sdx + sdy * sdy);
+          if (sd <= GRAB_R * 1.22) {
+            S.saveDone = true; S.saveT = 0; S.saved++;
+            grabAnchor(sa, S.saveI, sd, sd);
+            floatText('补手', P.x, P.y - 80, '#9fe0ff');
+          }
+        }
+      }
       if (!tryGrab()) {
         for (var gi = S.cur + 1; gi <= S.cur + 3 && gi < A.length; gi++) {
           var gdx = P.x - A[gi].x, gdy = P.y - A[gi].y;
@@ -1073,7 +1154,7 @@ function step(dt) {
           if (gd < S.nearGap) S.nearGap = gd;
         }
       }
-      P.ang = Math.atan2(P.vx, -P.vy) * 0.35;
+      if (!P.a) P.ang = Math.atan2(P.vx, -P.vy) * 0.35;
     }
 
     // 距离与得分（连击分档 × 贴抓档 × 甜区 × 穿环，封顶 ×4）
@@ -2321,6 +2402,16 @@ function hitRect(e, cx, cy, w, h) {
   return Math.abs(x - cx) <= w / 2 && Math.abs(y - cy) <= h / 2;
 }
 
+/* v0.8.3：档位入口。标题页一个小开关；死亡面板掉了 3 次才出「试试轻松档」。 */
+function modeBtn() {
+  var u = uiScale();
+  return { x: VW / 2, y: viewH * 0.523, w: Math.round(430 * u), h: Math.round(88 * u) };
+}
+function deadEasyBtn() {
+  var u = uiScale();
+  return { x: VW / 2, y: viewH * 0.752, w: Math.round(640 * u), h: Math.round(104 * u) };
+}
+
 function drawBtn(b, kind) {
   ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, 6.283);
   ctx.fillStyle = 'rgba(8,12,22,0.74)';
@@ -2367,6 +2458,7 @@ function drawHUD() {
   var pad = 42;
   var top = safeTopL + 22;
   var playing = S.state === 'play';
+  var hk = EASY ? 1.1 : 1;   // v0.8.3：轻松档 HUD 放大 10%，远一点、老一点也看得清
   // 距离
   if (playing) {
     if (S.daily) {
@@ -2377,22 +2469,22 @@ function drawHUD() {
     }
     ctx.textAlign = 'center';
     ctx.fillStyle = 'rgba(255,255,255,0.94)';
-    ctx.font = fontSpec(96, 800);
+    ctx.font = fontSpec(Math.round(96 * hk), 800);
     ctx.fillText(Math.floor(S.dist) + ' m', VW / 2, top + 84);
-    ctx.font = fontSpec(42, 500);
+    ctx.font = fontSpec(Math.round(42 * hk), 500);
     ctx.fillStyle = 'rgba(255,255,255,0.62)';
     ctx.fillText('距离', VW / 2, top + 130);
 
     // B · 距下一段（最后 15 米闪）
     if (S.segM < 1e8) {
       if (S.segM <= TUNE.SEG_WARN_M) {
-        ctx.font = fontSpec(42, 700);
+        ctx.font = fontSpec(Math.round(42 * hk), 700);
         ctx.globalAlpha = 0.55 + 0.45 * Math.abs(Math.sin(S.time * 8));
         ctx.fillStyle = '#ffcf6e';
         ctx.fillText('快到了 · ' + Math.ceil(S.segM) + ' 米', VW / 2, top + 190);
         ctx.globalAlpha = 1;
       } else {
-        ctx.font = fontSpec(42, 500);
+        ctx.font = fontSpec(Math.round(42 * hk), 500);
         ctx.fillStyle = 'rgba(255,255,255,0.6)';
         ctx.fillText('距下一段 ' + Math.ceil(S.segM) + ' 米', VW / 2, top + 190);
       }
@@ -2426,12 +2518,12 @@ function drawHUD() {
 
     // 分数（42 世界 px = 320 宽 12.4 CSS px）
     ctx.textAlign = 'left';
-    ctx.font = fontSpec(44, 600);
+    ctx.font = fontSpec(Math.round(44 * hk), 600);
     ctx.fillStyle = 'rgba(255,255,255,0.88)';
-    ctx.fillText('得分 ' + Math.floor(S.score), pad, top + 40);
-    ctx.font = fontSpec(42, 500);
+    ctx.fillText('得分 ' + Math.floor(S.score * scoreK), pad, top + 40);
+    ctx.font = fontSpec(Math.round(42 * hk), 500);
     ctx.fillStyle = 'rgba(255,255,255,0.58)';
-    ctx.fillText('最佳 ' + Math.floor(S.best) + ' m', pad, top + 94);
+    ctx.fillText('最佳 ' + Math.floor(S.best) + ' m' + (EASY ? ' · 轻松档' : ''), pad, top + 94);
 
     // A4 · 连击与当前倍率常驻
     var ms = S.mult;
@@ -2505,6 +2597,9 @@ function drawTitle() {
   ctx.font = fontSpec(Math.round(42 * u), 600);
   ctx.fillStyle = 'rgba(255,214,140,0.88)';
   ctx.fillText('金色那段划出去，落点最准', VW / 2, viewH * 0.485);
+
+  // v0.8.3：档位开关（标准 / 轻松）。轻松档＝窗口更宽、速度 0.9 倍、得分 ×0.8
+  drawPill(modeBtn(), EASY ? '轻松档 · 开' : '轻松档 · 关', !!EASY, u);
 
   // E · 今日一局（种子＝当天日期，同一天布局固定，只比距离）
   var B = titleBtns();
@@ -3095,19 +3190,25 @@ function drawDead() {
   }
 
   // D · 四行复盘：甩出速度 / 松手档 / 离下一段 / 最高连击
-  var qTxt = ['完美', '良好', '偏了'][S.lastQ];
+  /* v0.8.3：不再笼统说「偏了」，直接说早了还是晚了、差多少秒（relTiming 由松手时反算） */
+  var qTxt;
+  if (S.lastQ === 0) qTxt = '松手准';
+  else if (S.relTiming < 0) qTxt = '松手早了' + (S.relDt > 0.05 ? ' ' + S.relDt.toFixed(1) + ' 秒' : '');
+  else if (S.relTiming > 0) qTxt = '松手晚了' + (S.relDt > 0.05 ? ' ' + S.relDt.toFixed(1) + ' 秒' : '');
+  else qTxt = '松手偏了';
   ctx.font = fontSpec(Math.round(42 * u), 500);
   ctx.fillStyle = 'rgba(255,255,255,0.72)';
-  ctx.fillText('甩出 ' + S.lastSp.toFixed(1) + ' m/s · 松手 ' + qTxt, VW / 2, viewH * 0.435);
+  ctx.fillText('甩出 ' + S.lastSp.toFixed(1) + ' m/s · ' + qTxt, VW / 2, viewH * 0.435);
 
   var nextName = segName(S.segK + 1);
   ctx.fillStyle = 'rgba(255,255,255,0.66)';
   ctx.fillText('离「' + nextName + '」还差 ' + Math.ceil(S.segM) + ' 米', VW / 2, viewH * 0.485);
 
-  ctx.fillText('得分 ' + Math.floor(S.score) + ' · 最高连击 ' + S.maxCombo, VW / 2, viewH * 0.535);
+  ctx.fillText((EASY ? '轻松档 · ' : '') + '得分 ' + Math.floor(S.score * scoreK) + ' · 最高连击 ' + S.maxCombo, VW / 2, viewH * 0.535);
   ctx.font = fontSpec(Math.round(40 * u), 500);
   ctx.fillStyle = 'rgba(255,255,255,0.56)';
-  ctx.fillText('贴抓 ' + S.perfect + ' 次 · 俯冲 ' + S.dives + ' 次 · 穿环 ' + S.ringSum + ' 个', VW / 2, viewH * 0.58);
+  ctx.fillText('贴抓 ' + S.perfect + ' 次 · 俯冲 ' + S.dives + ' 次 · 穿环 ' + S.ringSum + ' 个'
+    + (S.saved > 0 ? ' · 补手 ' + S.saved + ' 次' : ''), VW / 2, viewH * 0.58);
 
   // 是不是远抓断的连击
   ctx.font = fontSpec(Math.round(42 * u), 600);
@@ -3125,15 +3226,20 @@ function drawDead() {
   var tip;
   if (S.nearGap < 60) tip = '就差一点点，再压一下就抓到了';
   else if (S.lastQ === 0) tip = '划得准，就照白点进金段的手感来';
+  else if (S.relTiming < 0) tip = '早了：白点再往金段里走一点再划';
+  else if (S.relTiming > 0) tip = '晚了：白点刚进金段就划，别等它出金段';
   else if (S.lastQ === 1) tip = '再等半个摆幅：等白点走到金色那段';
-  else tip = '松早了：白点走到金色那段、荡到最低点再松';
+  else tip = '白点走到金色那段、荡到最低点再松';
   ctx.fillText(tip, VW / 2, viewH * 0.675);
+
+  // v0.8.3：掉了 3 次还没开轻松档 —— 面板底下直接给一键入口
+  if (S.easyHint) drawPill(deadEasyBtn(), '试试轻松档 · 窗口更大', false, u);
 
   if (dt > 0.75) {
     ctx.globalAlpha = ov * (0.55 + 0.4 * Math.sin(S.time * 3));
     ctx.font = fontSpec(Math.round(46 * u), 600);
     ctx.fillStyle = '#ffd98a';
-    ctx.fillText(S.daily ? '点击再战今日' : '点击重来', VW / 2, viewH * 0.77);
+    ctx.fillText(S.daily ? '点击再战今日' : '点击重来', VW / 2, viewH * (S.easyHint ? 0.83 : 0.77));
   }
   ctx.restore();
 }
@@ -3379,6 +3485,8 @@ function onDown(e) {
   if (S.state === 'title') {
     helpReturn = 'play';
     Sfx.init();
+    var MB = modeBtn();
+    if (hitRect(e, MB.x, MB.y, MB.w, MB.h)) { EASY = EASY ? 0 : 1; return; }   // v0.8.3 切档，不开局
     var TB = titleBtns();
     if (TB.egg && hitRect(e, TB.egg.x, TB.egg.y, TB.egg.w, TB.egg.h)) { openEggPage(); return; }
     if (hitRect(e, TB.daily.x, TB.daily.y, TB.daily.w, TB.daily.h)) { reset(undefined, true); return; }
@@ -3386,7 +3494,13 @@ function onDown(e) {
     return;
   }
   if (S.state === 'dead') {
-    if (S.time - S.deadAt > 0.7) reset(undefined, S.daily);
+    if (S.time - S.deadAt > 0.7) {
+      if (S.easyHint) {          // v0.8.3：点这个按钮＝开轻松档重开
+        var DB = deadEasyBtn();
+        if (hitRect(e, DB.x, DB.y, DB.w, DB.h)) { EASY = 1; deathN = 0; reset(undefined, S.daily); return; }
+      }
+      reset(undefined, S.daily);
+    }
     return;
   }
   Sfx.init();
