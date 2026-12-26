@@ -124,13 +124,28 @@
      2) 320 宽「?」热区偏小（实测 34–38 px）：热区半径 76 → 92 世界单位
         （320 宽约 54 css 直径），其余按钮不动；
      3) 30–45° 斜划由「横向荡」回到「点按跳」——与粗手抖动几何上分不开，取安全的一边。
+   v0.9.4 百人试玩（100 人 / 80 分钟，P1×2、P2×6、P3×4）：
+     P1 D01 进度落盘：原来只在 die() 写存档，中途退出/刷新全丢（22/22 复现）；
+       现在每跨一根锚点就写 dang_best / dang_daily / dang_rank，键名与字段结构不变；
+     P1 D02 距离与推进挂钩：原来距离 = ∫max(0,vx)dt（原地荡 40 秒 +70.8 米、+70 分），
+       改成「真的跨到第几根锚点」才算距离，分数按推进米数结算；
+     P2 D03 距下一段：D02 修好后不再常驻 0 米；无尽回廊按每 35 根锚点循环段界；
+     P2 D04 点按永远不掉：不动判定，帮助页写明「点按＝稳但分低，分数靠上划」；
+     P2 D05 死亡面板文案：实测甜区在两侧摆高时，提示从「荡到最低点再松」改成「别等到最低点」；
+     P2 D06 甜区退化成一根针：宽度不足半个采样步就不画金色段，只留白色可行带；
+     P2 D07 桌面矮窗 HUD：顶部加柔和压暗 + 中列文字阴影，连击/今日一局/灯门一律随 sk 缩放；
+     P2 D08 原地打转无提示：连续 20 秒没跨锚点，提示「点一下或上划才前进」；
+     P3 D09 320 宽：轻松档标签与静音键留 ≥8 CSS px，开局提示第二行收进 80% 屏宽；
+     P3 D10 断网白页：加 sw.js 缓存本页，联网打开过一次后断网也能进游戏；
+     P3 D11 线上调试接口：__game/__egg/__sim… 只在 ?debug=1 时保留；
+     P3 D12 今日一局小标与数字：按 hk 一起排，桌面矮窗留 ≥20 CSS px。
    ========================================================================= */
 (function () {
 'use strict';
 
 /* ---------------------------------------------------------------- 基础工具 */
 var VW = 1080;
-var VER = 'v0.9.3';            // 标题页右下角常驻，用来确认手上是不是最新版
+var VER = 'v0.9.4';            // 标题页右下角常驻，用来确认手上是不是最新版
 var cv = document.getElementById('c');
 var ctx = cv.getContext('2d', { alpha: false });
 
@@ -527,6 +542,8 @@ var tapCd = 0, tapFx = 0, tapN = 0, swipeN = 0;   // swipeN＝本局靠「往上
 var jumpT = 0, jumpI = -1, jumpN = 0, jumpHitN = 0;   // 跳向下一根的剩余时间、目标序号、次数
 var sideCd = 0, grabCd = 0, jumpCd = 0;              // 横划冷却 / 抓取后的静默 / 点按跳冷却
 var inputLog = [];                                   // 最近 60 条输入判定（容器里定位用）
+/* v0.9.4 · D08：最近一次真的跨到新锚点 / 最后一次触屏的时间（看人是不是在原地打转） */
+var lastAdvT = 0, sawT = 0;
 var camX = 0, camY = 0, camTY = 0;
 var shake = 0, flash = 0;
 var helpOpen = false, helpReturn = 'play';
@@ -639,6 +656,16 @@ function themeOfAnchor(i) {
 function segBoundaryAnchor(k) {
   if (k < SEG_START.length) return SEG_START[k];
   return SEG_START[7] + (k - 7) * TUNE.SEG_EVERY;
+}
+/* v0.9.4 · D03：末段（无尽回廊）之后没有真的段界，按每 35 个锚点循环算一个；
+   旧口径过了第 211 根就永久「快到了 · 0 米」，玩家以为卡关。 */
+function endlessBoundary(i) {
+  var base = SEG_START[SEGS.length - 1], step = TUNE.SEG_EVERY;
+  return base + (Math.floor(Math.max(0, i - base) / step) + 1) * step;
+}
+function nextSegBoundary(k, cur) {
+  cur = (cur === undefined) ? S.cur : cur;
+  return (k >= SEGS.length - 1) ? endlessBoundary(cur) : segBoundaryAnchor(k + 1);
 }
 function segName(k) {
   if (k < SEGS.length) return SEGS[k].name;
@@ -772,7 +799,7 @@ function pushAnchor(i) {
 function ensureAnchors() {
   // 段界的锚点可能比视野远，也得先长出来（否则「距下一段」算不出来）
   var need = S.cur + 24;
-  var bi = segBoundaryAnchor(segOf(S.cur) + 1) + 2;
+  var bi = nextSegBoundary(segOf(S.cur)) + 2;
   if (bi > need) need = bi;
   while (A.length < need) pushAnchor(A.length);
 }
@@ -808,7 +835,7 @@ function reset(seed, daily) {
   P.holding = false; P.ang = 0; P.holdT = 0;
   tapCd = 0; tapFx = 0; tapN = 0; swipeN = 0;
   jumpT = 0; jumpI = -1; jumpN = 0; jumpHitN = 0; sideCd = 0; grabCd = 0; jumpCd = 0;
-  inputLog.length = 0;
+  inputLog.length = 0; lastAdvT = 0; sawT = 0;
   P.dive = false; P.diveT = 0;
   camX = P.x - VW * 0.34; camY = P.y - viewH * 0.52; camTY = camY;
   parts.length = 0; boards.length = 0; lastTheme = -1;
@@ -904,6 +931,15 @@ function grabAnchor(a, idx, d, dTier) {
     S.bannerName = segName(k);
     S.ringT = 0;                 // 穿环加成到这里为止（到下一次跨段就清掉）
     Sfx.seg(k);
+  }
+  /* v0.9.4 · D02：距离只按「真的跨到哪根锚点」算 —— 原地摆荡不再攒距离和分数。
+     推进多少米就加多少分（×当前倍率），与推进同口径；抓上就落盘（D01）。 */
+  var prog = a.x / 100;
+  if (prog > S.dist + 1e-6) {
+    S.score += (prog - S.dist) * totalMult();
+    S.dist = prog;
+    lastAdvT = S.time;
+    persistProgress();
   }
   grabCd = 0.12;                 // v0.9.0：抓上后 0.12 s 内不再自动吸，杜绝「一帧连抓几根」
   logInput('grab', { i: idx, tier: tier, d: Math.round(d) });
@@ -1105,6 +1141,13 @@ function die() {
   grabAnchor._last = undefined;
   Sfx.holdOff();
   Sfx.fall();
+  persistProgress();
+}
+
+/* v0.9.4 · D01：进度随手落盘。旧代码只在 die() 里写存档，未结算就退出/刷新/切后台被杀，
+   最佳、最远到过、当日最佳全归零（22 条「中途退出」人设 22/22 复现）。
+   现在每跨一根锚点写一次；键名与字段结构原样不动。 */
+function persistProgress() {
   if (S.dist > S.best) {
     S.best = S.dist;
     try { localStorage.setItem('dang_best', String(Math.round(S.best))); } catch (e) {}
@@ -1319,14 +1362,12 @@ function step(dt) {
       if (!P.a) P.ang = Math.atan2(P.vx, -P.vy) * 0.35;
     }
 
-    // 距离与得分（连击分档 × 贴抓档 × 甜区 × 穿环，封顶 ×4）
-    var gain = Math.max(0, P.vx) * dt / 100;
-    S.dist += gain;
+    /* v0.9.4 · D02：距离不再按 ∫max(0,vx)dt 积分（荡来荡去不前进也涨，锚点没动却 +70 米），
+       改成在 grabAnchor 里按「真的跨到第几根锚点」结算；这里只更新当前倍率。 */
     S.mult = totalMult();
-    S.score += gain * S.mult;
 
     // B · 距下一段（段界按锚点序号，米数按 S.dist，同口径单调）
-    var bi = segBoundaryAnchor(S.segK + 1);
+    var bi = nextSegBoundary(S.segK);
     S.segM = (bi < A.length) ? Math.max(0, A[bi].x / 100 - S.dist) : 1e9;
     if (S.bannerT > 0) S.bannerT = Math.max(0, S.bannerT - dt);
     if (S.ringT > 0) S.ringT = Math.max(0, S.ringT - dt);
@@ -1468,6 +1509,9 @@ function computeArc() {
       }
     }
   }
+  /* v0.9.4 · D06：约 1/10 的时刻甜区退化成一根针（sweet[sHi,sHi]），玩家按手感松手照样判「偏了」。
+     宽度不足半个采样步就不画金色段，只留白色可行带 —— 宁可不显示，也不给一个骗人的点。 */
+  if (arc.sHas && (sHi - sLo) < TUNE.ARC_STEP * 0.5) { arc.sHas = false; sLo = 0; sHi = 0; }
   arc.lo = lo; arc.hi = hi; arc.sLo = sLo; arc.sHi = sHi;
   arc.th = th; arc.L = L;
   if (arc.has) {
@@ -2570,32 +2614,51 @@ function drawHUD() {
   hk *= sk;
   // 距离
   if (playing) {
+    /* v0.9.4 · D07：桌面矮窗里「距下一段」原来正好压在金色瞄准环上，白 60% 的字读不出。
+       顶部加一层柔和压暗，中列文字再加描边阴影，任何天空 / 环上都读得清。 */
+    var scrimH = top + Math.round(250 * sk);
+    var gTop = ctx.createLinearGradient(0, 0, 0, scrimH);
+    gTop.addColorStop(0, 'rgba(4,6,14,0.40)');
+    gTop.addColorStop(0.72, 'rgba(4,6,14,0.12)');
+    gTop.addColorStop(1, 'rgba(4,6,14,0)');
+    ctx.fillStyle = gTop;
+    ctx.fillRect(0, 0, VW, scrimH);
+
+    var fNum = Math.round(96 * hk), fMid = Math.round(42 * hk);
+    var numY = top + 84;
     if (S.daily) {
+      /* v0.9.4 · D12：小标与数字都按 hk 一起排，桌面矮窗留出 ≥20 CSS px（原来只隔约 10） */
+      var labY = top + Math.round(30 * hk);
       ctx.textAlign = 'center';
-      ctx.font = fontSpec(40, 700);
+      ctx.font = fontSpec(Math.round(40 * hk), 700);
       ctx.fillStyle = 'rgba(255,214,140,0.85)';
-      ctx.fillText('今日一局', VW / 2, top + 26);
+      ctx.fillText('今日一局', VW / 2, labY);
+      numY = labY + fNum + Math.round(12 * hk);
     }
+    ctx.save();
+    ctx.shadowColor = 'rgba(2,4,10,0.82)';
+    ctx.shadowBlur = Math.round(16 * sk);
     ctx.textAlign = 'center';
     ctx.fillStyle = 'rgba(255,255,255,0.94)';
-    ctx.font = fontSpec(Math.round(96 * hk), 800);
-    ctx.fillText(Math.floor(S.dist) + ' m', VW / 2, top + 84);
-    ctx.font = fontSpec(Math.round(42 * hk), 500);
-    ctx.fillStyle = 'rgba(255,255,255,0.62)';
-    ctx.fillText('距离', VW / 2, top + 130);
+    ctx.font = fontSpec(fNum, 800);
+    ctx.fillText(Math.floor(S.dist) + ' m', VW / 2, numY);
+    ctx.font = fontSpec(fMid, 500);
+    ctx.fillStyle = 'rgba(255,255,255,0.66)';
+    ctx.fillText('距离', VW / 2, numY + Math.round(46 * hk));
 
     // B · 距下一段（最后 15 米闪）
     if (S.segM < 1e8) {
+      var segY = numY + Math.round(106 * hk);
       if (S.segM <= TUNE.SEG_WARN_M) {
-        ctx.font = fontSpec(Math.round(42 * hk), 700);
+        ctx.font = fontSpec(fMid, 700);
         ctx.globalAlpha = 0.55 + 0.45 * Math.abs(Math.sin(S.time * 8));
         ctx.fillStyle = '#ffcf6e';
-        ctx.fillText('快到了 · ' + Math.ceil(S.segM) + ' 米', VW / 2, top + 190);
+        ctx.fillText('快到了 · ' + Math.ceil(S.segM) + ' 米', VW / 2, segY);
         ctx.globalAlpha = 1;
       } else {
-        ctx.font = fontSpec(Math.round(42 * hk), 500);
-        ctx.fillStyle = 'rgba(255,255,255,0.6)';
-        ctx.fillText('距下一段 ' + Math.ceil(S.segM) + ' 米', VW / 2, top + 190);
+        ctx.font = fontSpec(fMid, 500);
+        ctx.fillStyle = 'rgba(255,255,255,0.72)';
+        ctx.fillText('距下一段 ' + Math.ceil(S.segM) + ' 米', VW / 2, segY);
       }
       // 当前段名常驻左下角，不用等跨段才看得到
       ctx.textAlign = 'left';
@@ -2604,23 +2667,26 @@ function drawHUD() {
       ctx.fillText('第 ' + (S.segK + 1) + ' 段 · ' + segName(S.segK), pad, viewH - safeBotL - 26);
       ctx.textAlign = 'center';
     }
+    ctx.restore();
 
-    // D · 灯门：第 8 段顶部常驻「尽头·灯门 n/15」＋ 一排 15 盏灯
+    // D · 灯门：第 8 段顶部常驻「尽头·灯门 n/15」＋ 一排 15 盏灯（v0.9.4 · D07：整排随 sk 缩放）
     if (S.segK >= 7) {
+      var lampY = numY + Math.round(176 * hk), lampRowY = numY + Math.round(226 * hk);
+      var lsp = Math.round(26 * sk);
       ctx.textAlign = 'center';
-      ctx.font = fontSpec(Math.round(42 * sk), S.eggLamps > 0 ? 700 : 500);
+      ctx.font = fontSpec(fMid, S.eggLamps > 0 ? 700 : 500);
       ctx.fillStyle = S.eggLamps > 0 ? '#ffd98a' : 'rgba(255,255,255,0.56)';
-      ctx.fillText('尽头 · 灯门 ' + S.eggLamps + '/' + TUNE.EGG_STREAK, VW / 2, top + 260);
-      var lx0 = VW / 2 - 13 * 26;
+      ctx.fillText('尽头 · 灯门 ' + S.eggLamps + '/' + TUNE.EGG_STREAK, VW / 2, lampY);
+      var lx0 = VW / 2 - 13 * lsp;
       for (var li = 0; li < TUNE.EGG_STREAK; li++) {
         if (li < S.eggLamps) {
           ctx.fillStyle = 'rgba(255,201,138,0.16)';
-          ctx.beginPath(); ctx.arc(lx0 + li * 26, top + 310, 15, 0, 6.283); ctx.fill();
+          ctx.beginPath(); ctx.arc(lx0 + li * lsp, lampRowY, Math.round(15 * sk), 0, 6.283); ctx.fill();
           ctx.fillStyle = '#FFC98A';
         } else {
           ctx.fillStyle = 'rgba(255,255,255,0.16)';
         }
-        ctx.beginPath(); ctx.arc(lx0 + li * 26, top + 310, 7, 0, 6.283); ctx.fill();
+        ctx.beginPath(); ctx.arc(lx0 + li * lsp, lampRowY, Math.round(7 * sk), 0, 6.283); ctx.fill();
       }
       ctx.textAlign = 'left';
     }
@@ -2636,7 +2702,7 @@ function drawHUD() {
 
     // A4 · 连击与当前倍率常驻
     var ms = S.mult;
-    ctx.font = fontSpec(46, 800);
+    ctx.font = fontSpec(Math.round(46 * hk), 800);   // v0.9.4 · D07：原来不随 sk 缩放，桌面矮窗压到绳索
     ctx.fillStyle = ms >= 2 ? '#ffd45e' : 'rgba(255,255,255,0.92)';
     ctx.fillText('连击 ' + S.combo + ' · ×' + ms.toFixed(1), pad, top + 152);
     if (S.ringT > 0) {
@@ -2650,8 +2716,11 @@ function drawHUD() {
   if (S.state !== 'dead' && S.state !== 'egg') drawBtn(helpBtn(), 'help');
   drawBtn(muteBtn(), 'mute');
 
+  /* v0.9.4 · D08：只会左右划的玩家会一直原地打转（0 死亡、0 推进，距离却一路涨）。
+     连续 20 秒没跨到新锚点，就把开局提示换成「点一下或上划才前进」。 */
+  var advStuck = S.state === 'play' && sawT > 0 && S.time - lastAdvT > 20;
   // 开局提示（前三个锚点内讲清两个动作）
-  if (S.state === 'play' && S.grabs < 3) {
+  if (S.state === 'play' && S.grabs < 3 && !advStuck) {
     ctx.textAlign = 'center';
     ctx.font = fontSpec(Math.round(45 * sk), 600);
     ctx.globalAlpha = 0.88 + 0.12 * Math.sin(S.time * 3);
@@ -2665,16 +2734,26 @@ function drawHUD() {
     var h2f = Math.round(42 * sk);
     ctx.font = fontSpec(h2f, 500);
     var h2w = ctx.measureText(hint2).width;
-    if (h2w > VW * 0.86) { h2f = Math.max(22, Math.floor(h2f * VW * 0.86 / h2w)); ctx.font = fontSpec(h2f, 500); }
+    if (h2w > VW * 0.80) { h2f = Math.max(22, Math.floor(h2f * VW * 0.80 / h2w)); ctx.font = fontSpec(h2f, 500); }   // v0.9.4 · D09：两侧留边距
     ctx.fillText(hint2, VW / 2, viewH - safeBotL - (viewH < 1000 ? 120 : 204));
+    ctx.globalAlpha = 1;
+  }
+  if (advStuck) {
+    ctx.textAlign = 'center';
+    ctx.font = fontSpec(Math.round(42 * sk), 600);
+    ctx.globalAlpha = Math.max(0.25, 0.55 + 0.35 * Math.sin(S.time * 2.4));
+    ctx.fillStyle = 'rgba(255,232,180,0.98)';
+    ctx.fillText('左右荡不前进：点一下或上划才跨到下一根', VW / 2, viewH - safeBotL - (viewH < 1000 ? 120 : 204));
     ctx.globalAlpha = 1;
   }
   // v0.9.1：轻松档标签（原来接在「最佳」那行后面，1440×900 会压到中间的里程数字）
   if (EASY && playing) {
+    /* v0.9.4 · D09：原来贴在右下静音键上方（320 宽只剩 3 px）；改挂右上「?」下面，
+       和开局提示第二行、静音键都不再打架 */
     ctx.textAlign = 'right';
-    ctx.font = fontSpec(38, 600);
+    ctx.font = fontSpec(Math.round(38 * sk), 600);
     ctx.fillStyle = 'rgba(255,214,140,0.85)';
-    ctx.fillText('轻松档', VW - 42, viewH - safeBotL - 150);
+    ctx.fillText('轻松档', VW - 42, top + Math.round(150 * sk));
     ctx.textAlign = 'left';
   }
   ctx.restore();
@@ -3367,7 +3446,7 @@ function drawDead() {
   else if (S.relTiming < 0) tip = '早了：白点再往金段里走一点再划';
   else if (S.relTiming > 0) tip = '晚了：白点刚进金段就划，别等它出金段';
   else if (S.lastQ === 1) tip = '再等半个摆幅：等白点走到金色那段';
-  else tip = '白点走到金色那段、荡到最低点再松';
+  else tip = '等白点走进金色那段再松，别等到最低点';   // v0.9.4 · D05：实测甜区在两侧摆高时，最低点反而是「偏了」
   ctx.fillText(tip, VW / 2, viewH * 0.675);
 
   // v0.8.3：掉了 3 次还没开轻松档 —— 面板底下直接给一键入口
@@ -3440,7 +3519,7 @@ function drawHelp() {
     '左右划：按手指方向荡，划得越远力越大',
     '往上划一下：甩出去（有风险，够不着会掉）',
     '想甩得准：先左右荡起来，等金色那段亮再上划',   // v0.9.2：静止直接上划 67/67 必摔
-    '只想稳稳往前：点一下跳到下一根，永远不会掉',
+    '只求稳：点一下跳到下一根，不会掉，得分偏低',   // v0.9.4 · D04：点按是稳妥/练习线，分数靠上划
     '金色那段 = 现在划就能抓到，正中箭头最准',
     '空中点一下：俯冲压一下（抓取变难）',
     '金环被压低：俯冲穿过去，这一段的分 ×1.6',
@@ -3759,6 +3838,7 @@ function reqDown(e) {
   var t = (window.performance && performance.now) ? performance.now() : Date.now();
   if (t - lastDownAt < 130) return;
   lastDownAt = t;
+  if (S.state === 'play') sawT = S.time;      // v0.9.4 · D08：有人真的在摸屏幕
   onDown(e || {});
 }
 function reqUp() {
@@ -3833,6 +3913,15 @@ function frame(now) {
 reset();
 S.state = 'title';
 requestAnimationFrame(frame);
+
+/* v0.9.4 · D10：断网刷新原来直接是浏览器白页。
+   加一个只缓存这一页的 Service Worker：第一次联网打开之后，断网重开也能进游戏
+   （画面、音效、关卡全内联在这一个文件里，没有别的资源要等）。 */
+if ('serviceWorker' in navigator && (window.isSecureContext || location.protocol === 'https:')) {
+  window.addEventListener('load', function () {
+    try { navigator.serviceWorker.register('sw.js'); } catch (e) {}
+  });
+}
 
 /* ------------------------------------------------------- 自检 / 调试接口 */
 window.__game = { S: S, P: P, A: A, reset: reset, step: step, themeAt: themeAt,
@@ -4068,6 +4157,13 @@ window.__ctrl = function () {
     sideCd: +sideCd.toFixed(3), grabCd: +grabCd.toFixed(3), cur: S.cur, seg: S.segK };
 };
 window.__fx = function () { return { shake: shake, flash: flash, nearGap: S.nearGap, boards: boards.length }; };
+/* v0.9.4 · D11：线上包不再暴露这些控制台接口（__game.S.dist=9999 就能刷分）。
+   只在地址带 ?debug=1 时保留，QA 照样能复现。 */
+if (!/[?&]debug=1(&|$)/.test(location.search)) {
+  ['__game', '__reach', '__ver', '__egg', '__anchors', '__bounds', '__scan', '__sim', '__autoPlay',
+    '__tap', '__swipe', '__tapJump', '__sideKick', '__inputLog', '__simTap', '__tapChain', '__ctrl', '__fx'
+  ].forEach(function (k) { try { window[k] = undefined; } catch (e) {} });
+}
 })();
 </script>
 </body>
