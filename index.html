@@ -139,13 +139,16 @@
      P3 D10 断网白页：加 sw.js 缓存本页，联网打开过一次后断网也能进游戏；
      P3 D11 线上调试接口：__game/__egg/__sim… 只在 ?debug=1 时保留；
      P3 D12 今日一局小标与数字：按 hk 一起排，桌面矮窗留 ≥20 CSS px。
+   v0.9.5（2026-12-26，QA 复测追加 1 条）
+     P3 「距下一段」0 m 处 45↔46 抖动：段距统一向下取整（+1e-6 抵浮点尾巴），
+        快到了 / 死亡面板最少写 1 米。
    ========================================================================= */
 (function () {
 'use strict';
 
 /* ---------------------------------------------------------------- 基础工具 */
 var VW = 1080;
-var VER = 'v0.9.4';            // 标题页右下角常驻，用来确认手上是不是最新版
+var VER = 'v0.9.5';            // 标题页右下角常驻，用来确认手上是不是最新版
 var cv = document.getElementById('c');
 var ctx = cv.getContext('2d', { alpha: false });
 
@@ -670,6 +673,15 @@ function nextSegBoundary(k, cur) {
 function segName(k) {
   if (k < SEGS.length) return SEGS[k].name;
   return SEGS[7].name + ' ' + (k - 6);
+}
+/* v0.9.5 · QA：「距下一段」在 0 m 时 45↔46 抖。段距统一向下取整，
+   +1e-6 抵掉 A[bi].x 的浮点尾巴，让同一位置永远显示同一个数；
+   快到了 / 死亡面板用 minOne，差不到 1 米也写 1 米，不出现「0 米」空话。 */
+function segLeftM(minOne) {
+  var v = Math.floor(S.segM + 1e-6);
+  if (!(v >= 0)) v = 0;
+  if (minOne && v < 1) v = 1;
+  return v;
 }
 
 /* 主题边界（装饰格按世界 x 查主题；交界留空窗带 —— 美术 §2） */
@@ -2653,12 +2665,12 @@ function drawHUD() {
         ctx.font = fontSpec(fMid, 700);
         ctx.globalAlpha = 0.55 + 0.45 * Math.abs(Math.sin(S.time * 8));
         ctx.fillStyle = '#ffcf6e';
-        ctx.fillText('快到了 · ' + Math.ceil(S.segM) + ' 米', VW / 2, segY);
+        ctx.fillText('快到了 · ' + segLeftM(true) + ' 米', VW / 2, segY);
         ctx.globalAlpha = 1;
       } else {
         ctx.font = fontSpec(fMid, 500);
         ctx.fillStyle = 'rgba(255,255,255,0.72)';
-        ctx.fillText('距下一段 ' + Math.ceil(S.segM) + ' 米', VW / 2, segY);
+        ctx.fillText('距下一段 ' + segLeftM(false) + ' 米', VW / 2, segY);
       }
       // 当前段名常驻左下角，不用等跨段才看得到
       ctx.textAlign = 'left';
@@ -3419,7 +3431,7 @@ function drawDead() {
 
   var nextName = segName(S.segK + 1);
   ctx.fillStyle = 'rgba(255,255,255,0.66)';
-  ctx.fillText('离「' + nextName + '」还差 ' + Math.ceil(S.segM) + ' 米', VW / 2, viewH * 0.485);
+  ctx.fillText('离「' + nextName + '」还差 ' + segLeftM(true) + ' 米', VW / 2, viewH * 0.485);
 
   ctx.fillText((EASY ? '轻松档 · ' : '') + '得分 ' + Math.floor(S.score * scoreK) + ' · 最高连击 ' + S.maxCombo, VW / 2, viewH * 0.535);
   ctx.font = fontSpec(Math.round(40 * u), 500);

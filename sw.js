@@ -2,7 +2,7 @@
    整个游戏（画面 / 音效 / 关卡）都内联在 index.html 里，所以只要把这一页缓存住，
    第一次联网打开之后断网重开也能直接进游戏，不再掉到浏览器自己的白页。
    策略：页面走「先网络、失败读缓存」，保证有新版本时第一时间更新；其他同源资源先缓存。 */
-var CACHE = 'swing-094-1';
+var CACHE = 'swing-095-1';
 var SHELL = ['./', './index.html'];
 
 self.addEventListener('install', function (e) {
